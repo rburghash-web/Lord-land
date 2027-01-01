@@ -1,6 +1,6 @@
 import 'dart:async';
 import 'dart:math' as math;
-import 'dart:ui' show PointMode;
+import 'dart:ui' as ui show Image, PictureRecorder, PointMode;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -1151,6 +1151,17 @@ class _MapViewState extends State<_MapView>
   static const double _mapWidth = mapWidth;
   static const double _mapHeight = mapHeight;
 
+  // The realistic terrain (sea texture, shallows, relief, grain,
+  // landmarks, foam) is far too heavy to repaint every frame on a
+  // phone browser, so it is rendered once into a cached image in
+  // map coordinates and simply blitted, scaled, each frame. Only
+  // the dynamic layer (ownership, troops, highlights, attack and
+  // fortify animation) is painted per frame. The margin lets the
+  // sea texture extend past the map edges when zoomed out.
+  static const double _cacheScale = 3; // image pixels per map unit
+  static const double _cacheMargin = _MapPainter.cacheMargin;
+  ui.Image? _staticImage;
+
   @override
   void initState() {
     super.initState();
@@ -1158,11 +1169,35 @@ class _MapViewState extends State<_MapView>
       vsync: this,
       duration: const Duration(milliseconds: 750),
     )..addListener(_onCameraTick);
+    _buildStaticCache();
+  }
+
+  Future<void> _buildStaticCache() async {
+    final width = ((_mapWidth + _cacheMargin * 2) * _cacheScale).round();
+    final height = ((_mapHeight + _cacheMargin * 2) * _cacheScale).round();
+    final recorder = ui.PictureRecorder();
+    final canvas = Canvas(recorder);
+    _MapPainter.staticLayer(
+      scale: _cacheScale,
+      origin: const Offset(
+        _cacheMargin * _cacheScale,
+        _cacheMargin * _cacheScale,
+      ),
+    ).paintStaticLayer(canvas, Size(width.toDouble(), height.toDouble()));
+    final picture = recorder.endRecording();
+    final image = await picture.toImage(width, height);
+    picture.dispose();
+    if (!mounted) {
+      image.dispose();
+      return;
+    }
+    setState(() => _staticImage = image);
   }
 
   @override
   void dispose() {
     _cameraController.dispose();
+    _staticImage?.dispose();
     super.dispose();
   }
 
@@ -1267,20 +1302,23 @@ class _MapViewState extends State<_MapView>
                   );
                 });
               },
-              child: CustomPaint(
-                size: Size(constraints.maxWidth, constraints.maxHeight),
-                painter: _MapPainter(
-                  engine: widget.engine,
-                  selectedId: widget.selectedId,
-                  highlighted: widget.highlighted,
-                  animFromId: widget.animFromId,
-                  animToId: widget.animToId,
-                  animProgress: widget.animProgress,
-                  animCaptured: widget.animCaptured,
-                  fortifyPath: widget.fortifyPath,
-                  fortifyProgress: widget.fortifyProgress,
-                  scale: scale,
-                  origin: origin,
+              child: RepaintBoundary(
+                child: CustomPaint(
+                  size: Size(constraints.maxWidth, constraints.maxHeight),
+                  painter: _MapPainter(
+                    engine: widget.engine,
+                    selectedId: widget.selectedId,
+                    highlighted: widget.highlighted,
+                    animFromId: widget.animFromId,
+                    animToId: widget.animToId,
+                    animProgress: widget.animProgress,
+                    animCaptured: widget.animCaptured,
+                    fortifyPath: widget.fortifyPath,
+                    fortifyProgress: widget.fortifyProgress,
+                    scale: scale,
+                    origin: origin,
+                    staticImage: _staticImage,
+                  ),
                 ),
               ),
             ),
@@ -1331,9 +1369,26 @@ class _MapPainter extends CustomPainter {
     required this.fortifyProgress,
     required this.scale,
     required this.origin,
+    this.staticImage,
   });
 
-  final GameEngine engine;
+  /// Painter for the cached static terrain layer only (no engine).
+  _MapPainter.staticLayer({required this.scale, required this.origin})
+    : engine = null,
+      selectedId = null,
+      highlighted = const {},
+      animFromId = null,
+      animToId = null,
+      animProgress = 0,
+      animCaptured = false,
+      fortifyPath = null,
+      fortifyProgress = 0,
+      staticImage = null;
+
+  /// Map units of sea included around the map in the cached image.
+  static const double cacheMargin = 110;
+
+  final GameEngine? engine;
   final String? selectedId;
   final Set<String> highlighted;
   final String? animFromId;
@@ -1344,6 +1399,15 @@ class _MapPainter extends CustomPainter {
   final double fortifyProgress;
   final double scale;
   final Offset origin;
+
+  /// Pre-rendered static terrain (sea texture, islands, relief,
+  /// landmarks, foam, gate markers), or null while it is building.
+  final ui.Image? staticImage;
+
+  /// Screen-pixel unit at zoom 1 on a typical phone, so stroke
+  /// floors and blur radii baked into the cached image keep the
+  /// same on-screen size they had when painted directly.
+  double get _u => scale / 1.13;
 
   Offset _toScreen(MapPoint p) =>
       Offset(origin.dx + p.x * scale, origin.dy + p.y * scale);
@@ -1397,12 +1461,10 @@ class _MapPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    final geometry = TerritoryGeometry.instance;
-    const borderColor = Color(0xFF263238);
-
-    // Deep natural sea: a dark blue-green body of water with broad
-    // current bands and fine surface grain. Shallow turquoise water
-    // is layered around every coast below.
+    if (size.isEmpty || scale <= 0) return;
+    // Deep natural sea gradient under everything. The cached image
+    // is transparent over open water, so this shows through and
+    // also covers any viewport area beyond the cached margin.
     final sea = Paint()
       ..shader = const LinearGradient(
         colors: [Color(0xFF1B7FA6), Color(0xFF0E5F86), Color(0xFF083F63)],
@@ -1411,6 +1473,34 @@ class _MapPainter extends CustomPainter {
         end: Alignment.bottomRight,
       ).createShader(Offset.zero & size);
     canvas.drawRect(Offset.zero & size, sea);
+    final image = staticImage;
+    if (image != null) {
+      // One scaled blit of the whole static terrain per frame,
+      // however far the camera has panned or zoomed.
+      canvas.drawImageRect(
+        image,
+        Rect.fromLTWH(0, 0, image.width.toDouble(), image.height.toDouble()),
+        Rect.fromLTWH(
+          origin.dx - cacheMargin * scale,
+          origin.dy - cacheMargin * scale,
+          (mapWidth + cacheMargin * 2) * scale,
+          (mapHeight + cacheMargin * 2) * scale,
+        ),
+        Paint()..filterQuality = FilterQuality.medium,
+      );
+    } else {
+      // Cache still building (first frames): paint directly.
+      paintStaticLayer(canvas, size);
+    }
+    _paintDynamicLayer(canvas);
+  }
+
+  /// Everything that never changes during a game: sea texture and
+  /// waves, sea routes, island shallows/shadows/beaches, territory
+  /// terrain and relief, landmarks, coast foam and gate markers.
+  /// Rendered once into [staticImage]; see _MapViewState.
+  void paintStaticLayer(Canvas canvas, Size size) {
+    final geometry = TerritoryGeometry.instance;
     _paintSeaTexture(canvas, size);
     _paintWaves(canvas, size);
     _paintSeaDecor(canvas);
@@ -1428,7 +1518,7 @@ class _MapPainter extends CustomPainter {
         _toScreen(geometry.labelAnchors[b]!),
         Paint()
           ..color = const Color(0xFF14586E).withValues(alpha: 0.65)
-          ..strokeWidth = math.max(1.4, 0.5 * scale)
+          ..strokeWidth = math.max(1.4 * _u, 0.5 * scale)
           ..strokeCap = StrokeCap.round,
       );
     }
@@ -1450,7 +1540,7 @@ class _MapPainter extends CustomPainter {
           outlinePath,
           Paint()
             ..style = PaintingStyle.stroke
-            ..strokeWidth = math.max(4, width * scale)
+            ..strokeWidth = math.max(4 * _u, width * scale)
             ..color = color.withValues(alpha: alpha),
         );
       }
@@ -1458,21 +1548,21 @@ class _MapPainter extends CustomPainter {
         _smoothPathOf(outline, shift: Offset(0.8 * scale, 1.8 * scale)),
         Paint()
           ..color = const Color(0xFF04283F).withValues(alpha: 0.42)
-          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 5),
+          ..maskFilter = MaskFilter.blur(BlurStyle.normal, 5 * _u),
       );
       // Wet sand and dry beach at the waterline.
       canvas.drawPath(
         outlinePath,
         Paint()
           ..style = PaintingStyle.stroke
-          ..strokeWidth = math.max(5, 2.1 * scale)
+          ..strokeWidth = math.max(5 * _u, 2.1 * scale)
           ..color = const Color(0xFFE4C98D),
       );
       canvas.drawPath(
         outlinePath,
         Paint()
           ..style = PaintingStyle.stroke
-          ..strokeWidth = math.max(2.6, 1.05 * scale)
+          ..strokeWidth = math.max(2.6 * _u, 1.05 * scale)
           ..color = const Color(0xFFF0DDA9),
       );
       // Natural island base showing between territory polygons.
@@ -1518,32 +1608,13 @@ class _MapPainter extends CustomPainter {
             ).createShader(bounds),
         );
         _paintTerrainRelief(canvas, def, path);
-        // The human's territories get a wash of their own colour so
-        // they stand out on the fixed-colour land.
-        final owner = engine.players[engine.territories[def.id]!.ownerId];
-        if (owner.isHuman) {
-          canvas.drawPath(
-            path,
-            Paint()
-              ..color = playerColors[owner.colorIndex].withValues(alpha: 0.17),
-          );
-        }
         canvas.drawPath(
           path,
           Paint()
             ..style = PaintingStyle.stroke
-            ..strokeWidth = math.max(1.0, 0.48 * scale)
+            ..strokeWidth = math.max(1.0 * _u, 0.48 * scale)
             ..color = const Color(0xFF4A3826).withValues(alpha: 0.62),
         );
-        if (owner.isHuman) {
-          canvas.drawPath(
-            path,
-            Paint()
-              ..style = PaintingStyle.stroke
-              ..strokeWidth = math.max(1.8, 0.8 * scale)
-              ..color = playerColors[owner.colorIndex].withValues(alpha: 0.95),
-          );
-        }
       }
       // Shaded landmarks distributed over the island's territories.
       for (final def in members) {
@@ -1554,24 +1625,60 @@ class _MapPainter extends CustomPainter {
         outlinePath,
         Paint()
           ..style = PaintingStyle.stroke
-          ..strokeWidth = math.max(1.7, 0.72 * scale)
+          ..strokeWidth = math.max(1.7 * _u, 0.72 * scale)
           ..color = const Color(0xFF6B543A).withValues(alpha: 0.82),
       );
       _paintCoastFoam(canvas, group, outline);
+    }
 
-      // Landmass name in the sea just above the coast.
-      final namePainter = TextPainter(
-        text: TextSpan(
-          text: group.nameAr,
-          style: TextStyle(
-            color: Colors.white.withValues(alpha: 0.92),
-            fontSize: math.max(10, 2.7 * scale),
-            fontWeight: FontWeight.w900,
-            shadows: const [Shadow(color: Color(0xFF075E86), blurRadius: 3)],
-          ),
+    // Port markers where each sea route leaves its coast, so the two
+    // external entrances of every island are easy to spot.
+    for (final (a, b) in seaRoutes) {
+      _paintGateMarker(canvas, geometry, a, b);
+      _paintGateMarker(canvas, geometry, b, a);
+    }
+  }
+
+  /// Per-frame layer: ownership wash, names, troop circles,
+  /// highlights, selection and the attack/fortify animation.
+  /// Deliberately cheap: no blur, no texture, cached text.
+  void _paintDynamicLayer(Canvas canvas) {
+    final geometry = TerritoryGeometry.instance;
+    const borderColor = Color(0xFF263238);
+    final engine = this.engine!;
+
+    // The human's territories get a wash of their own colour so
+    // they stand out on the fixed-colour land.
+    for (final def in territoryDefs) {
+      final owner = engine.players[engine.territories[def.id]!.ownerId];
+      if (!owner.isHuman) continue;
+      _drawTerritory(
+        canvas,
+        def.id,
+        Paint()..color = playerColors[owner.colorIndex].withValues(alpha: 0.17),
+      );
+      _drawTerritory(
+        canvas,
+        def.id,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = math.max(1.8, 0.8 * scale) / scale
+          ..color = playerColors[owner.colorIndex].withValues(alpha: 0.95),
+      );
+    }
+
+    // Landmass names in the sea just above each coast.
+    for (final group in islandGroups) {
+      final namePainter = _cachedText(
+        group.nameAr,
+        TextStyle(
+          color: Colors.white.withValues(alpha: 0.92),
+          fontSize: math.max(10, 2.7 * scale),
+          fontWeight: FontWeight.w900,
+          shadows: const [Shadow(color: Color(0xFF075E86), blurRadius: 3)],
         ),
-        textDirection: TextDirection.rtl,
-      )..layout();
+        TextDirection.rtl,
+      );
       final labelCenter = _toScreen(
         MapPoint(group.centerX, group.centerY - group.radiusY - 2.5),
       );
@@ -1581,36 +1688,31 @@ class _MapPainter extends CustomPainter {
       );
     }
 
-    // Port markers where each sea route leaves its coast, so the two
-    // external entrances of every island are easy to spot.
-    for (final (a, b) in seaRoutes) {
-      _paintGateMarker(canvas, geometry, a, b);
-      _paintGateMarker(canvas, geometry, b, a);
-    }
-
     // Valid targets glow.
     for (final id in highlighted) {
-      final path = _roundedPathOf(geometry.polygons[id]!);
-      canvas.drawPath(
-        path,
+      _drawTerritory(
+        canvas,
+        id,
         Paint()..color = Colors.white.withValues(alpha: 0.22),
       );
-      canvas.drawPath(
-        path,
+      _drawTerritory(
+        canvas,
+        id,
         Paint()
           ..style = PaintingStyle.stroke
-          ..strokeWidth = 3.2
+          ..strokeWidth = 3.2 / scale
           ..color = Colors.white,
       );
     }
 
     // Selected territory.
     if (selectedId != null) {
-      canvas.drawPath(
-        _roundedPathOf(geometry.polygons[selectedId!]!),
+      _drawTerritory(
+        canvas,
+        selectedId!,
         Paint()
           ..style = PaintingStyle.stroke
-          ..strokeWidth = 3.8
+          ..strokeWidth = 3.8 / scale
           ..color = kGold,
       );
     }
@@ -1622,21 +1724,18 @@ class _MapPainter extends CustomPainter {
       final owner = engine.players[state.ownerId];
       final ownerColor = playerColors[owner.colorIndex];
 
-      final namePainter = TextPainter(
-        text: TextSpan(
-          text: def.nameAr,
-          style: TextStyle(
-            color: borderColor.withValues(alpha: 0.88),
-            fontSize: math.max(7.5, 1.8 * scale),
-            fontWeight: FontWeight.w800,
-            shadows: const [
-              Shadow(color: Color(0xE6FFF8E6), blurRadius: 3),
-              Shadow(color: Color(0x99FFF8E6), offset: Offset(0, 1)),
-            ],
-          ),
+      final namePainter = _cachedText(
+        def.nameAr,
+        TextStyle(
+          color: borderColor.withValues(alpha: 0.88),
+          fontSize: math.max(7.5, 1.8 * scale),
+          fontWeight: FontWeight.w800,
+          shadows: const [
+            Shadow(color: Color(0xE6FFF8E6), offset: Offset(0, 1)),
+          ],
         ),
-        textDirection: TextDirection.rtl,
-      )..layout();
+        TextDirection.rtl,
+      );
       namePainter.paint(
         canvas,
         center - Offset(namePainter.width / 2, namePainter.height + 7),
@@ -1657,19 +1756,17 @@ class _MapPainter extends CustomPainter {
           ..strokeWidth = 1.7
           ..color = borderColor,
       );
-      final troopPainter = TextPainter(
-        text: TextSpan(
-          text: '${state.troops}',
-          style: TextStyle(
-            color: ownerColor.computeLuminance() > 0.55
-                ? Colors.black87
-                : Colors.white,
-            fontSize: radius * 1.02,
-            fontWeight: FontWeight.bold,
-          ),
+      final troopPainter = _cachedText(
+        '${state.troops}',
+        TextStyle(
+          color: ownerColor.computeLuminance() > 0.55
+              ? Colors.black87
+              : Colors.white,
+          fontSize: radius * 1.02,
+          fontWeight: FontWeight.bold,
         ),
-        textDirection: TextDirection.ltr,
-      )..layout();
+        TextDirection.ltr,
+      );
       troopPainter.paint(
         canvas,
         center - Offset(troopPainter.width / 2, troopPainter.height / 2),
@@ -1702,6 +1799,65 @@ class _MapPainter extends CustomPainter {
     if (animFromId != null && animToId != null) {
       _paintAttack(canvas, geometry);
     }
+  }
+
+  /// Territory outlines in map coordinates, built once and drawn
+  /// under a canvas transform in the dynamic layer instead of
+  /// rebuilding rounded paths in screen coordinates every frame.
+  static final Map<String, Path> _worldPathCache = {};
+
+  void _drawTerritory(Canvas canvas, String id, Paint paint) {
+    final path = _worldPathCache.putIfAbsent(id, () {
+      final polygon = TerritoryGeometry.instance.polygons[id]!;
+      final points = [for (final p in polygon) Offset(p.x, p.y)];
+      final path = Path();
+      for (var i = 0; i < points.length; i++) {
+        final vertex = points[i];
+        final prev = points[(i - 1 + points.length) % points.length];
+        final next = points[(i + 1) % points.length];
+        final inset = math.min(
+          2.4,
+          math.min((vertex - prev).distance, (next - vertex).distance) / 3,
+        );
+        final before =
+            vertex + (prev - vertex) / (prev - vertex).distance * inset;
+        final after =
+            vertex + (next - vertex) / (next - vertex).distance * inset;
+        if (i == 0) {
+          path.moveTo(before.dx, before.dy);
+        } else {
+          path.lineTo(before.dx, before.dy);
+        }
+        path.quadraticBezierTo(vertex.dx, vertex.dy, after.dx, after.dy);
+      }
+      return path..close();
+    });
+    canvas.save();
+    canvas.translate(origin.dx, origin.dy);
+    canvas.scale(scale);
+    canvas.drawPath(path, paint);
+    canvas.restore();
+  }
+
+  /// Laid-out text cache: names and troop numbers are re-laid-out
+  /// only when their size bucket changes, not every frame.
+  static final Map<String, TextPainter> _textCache = {};
+
+  TextPainter _cachedText(String text, TextStyle style, TextDirection dir) {
+    final size = (style.fontSize! * 2).round() / 2;
+    final key = '$text|$size|${style.color?.toARGB32()}|${style.fontWeight}';
+    final cached = _textCache[key];
+    if (cached != null) return cached;
+    if (_textCache.length > 400) _textCache.clear();
+    final painter = TextPainter(
+      text: TextSpan(
+        text: text,
+        style: style.copyWith(fontSize: size),
+      ),
+      textDirection: dir,
+    )..layout();
+    _textCache[key] = painter;
+    return painter;
   }
 
   /// Decorative cartoon landmark for each territory, distributed so
@@ -1757,7 +1913,7 @@ class _MapPainter extends CustomPainter {
     canvas.clipPath(_roundedPathOf(geometry.polygons[def.id]!));
     final ink = Paint()
       ..style = PaintingStyle.stroke
-      ..strokeWidth = math.max(0.9, 0.32 * u)
+      ..strokeWidth = math.max(0.9 * _u, 0.32 * u)
       ..color = const Color(0xFF3A2C1E).withValues(alpha: 0.38);
     Paint fill(Color c) => Paint()..color = c.withValues(alpha: 0.94);
     // Soft ground shadow so landmarks sit on the terrain.
@@ -1769,7 +1925,7 @@ class _MapPainter extends CustomPainter {
       ),
       Paint()
         ..color = const Color(0xFF2E2114).withValues(alpha: 0.22)
-        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 2),
+        ..maskFilter = MaskFilter.blur(BlurStyle.normal, 2 * _u),
     );
     void shape(Path path, Color color) {
       canvas.drawPath(path, fill(color));
@@ -1887,7 +2043,7 @@ class _MapPainter extends CustomPainter {
             ),
           Paint()
             ..style = PaintingStyle.stroke
-            ..strokeWidth = math.max(1.2, 0.55 * u)
+            ..strokeWidth = math.max(1.2 * _u, 0.55 * u)
             ..color = const Color(0xFF7A5A3E),
         );
         for (var i = 0; i < 5; i++) {
@@ -1909,7 +2065,7 @@ class _MapPainter extends CustomPainter {
               ),
             Paint()
               ..style = PaintingStyle.stroke
-              ..strokeWidth = math.max(1.1, 0.5 * u)
+              ..strokeWidth = math.max(1.1 * _u, 0.5 * u)
               ..strokeCap = StrokeCap.round
               ..color = const Color(0xFF3E7A3A),
           );
@@ -2014,7 +2170,7 @@ class _MapPainter extends CustomPainter {
             centre +
                 Offset(math.cos(a) * 3.2 * u, -2.2 * u + math.sin(a) * 3.2 * u),
             Paint()
-              ..strokeWidth = math.max(1.2, 0.6 * u)
+              ..strokeWidth = math.max(1.2 * _u, 0.6 * u)
               ..strokeCap = StrokeCap.round
               ..color = const Color(0xFF7A5A3E),
           );
@@ -2032,7 +2188,7 @@ class _MapPainter extends CustomPainter {
               ),
             Paint()
               ..style = PaintingStyle.stroke
-              ..strokeWidth = math.max(1.3, 0.6 * u)
+              ..strokeWidth = math.max(1.3 * _u, 0.6 * u)
               ..strokeCap = StrokeCap.round
               ..color = const Color(0xFFB98A4A),
           );
@@ -2078,7 +2234,7 @@ class _MapPainter extends CustomPainter {
         rock,
         Paint()
           ..style = PaintingStyle.stroke
-          ..strokeWidth = math.max(0.9, 0.32 * u)
+          ..strokeWidth = math.max(0.9 * _u, 0.32 * u)
           ..color = const Color(0xFF263238).withValues(alpha: 0.7),
       );
     }
@@ -2099,7 +2255,7 @@ class _MapPainter extends CustomPainter {
       hull,
       Paint()
         ..style = PaintingStyle.stroke
-        ..strokeWidth = math.max(0.9, 0.32 * u)
+        ..strokeWidth = math.max(0.9 * _u, 0.32 * u)
         ..color = const Color(0xFF263238).withValues(alpha: 0.75),
     );
     // Mast and sail.
@@ -2107,7 +2263,7 @@ class _MapPainter extends CustomPainter {
       c + Offset(0, 1.6 * u),
       c + Offset(0, -5.4 * u),
       Paint()
-        ..strokeWidth = math.max(1.1, 0.45 * u)
+        ..strokeWidth = math.max(1.1 * _u, 0.45 * u)
         ..color = const Color(0xFF6B4226),
     );
     final sail = Path()
@@ -2136,7 +2292,7 @@ class _MapPainter extends CustomPainter {
       sail,
       Paint()
         ..style = PaintingStyle.stroke
-        ..strokeWidth = math.max(0.9, 0.32 * u)
+        ..strokeWidth = math.max(0.9 * _u, 0.32 * u)
         ..color = const Color(0xFF263238).withValues(alpha: 0.6),
     );
     // Little flag.
@@ -2235,7 +2391,7 @@ class _MapPainter extends CustomPainter {
         Paint()
           ..color = (light ? const Color(0xFFFFF3D6) : const Color(0xFF3E2E1E))
               .withValues(alpha: light ? 0.15 : 0.14)
-          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 4),
+          ..maskFilter = MaskFilter.blur(BlurStyle.normal, 4 * _u),
       );
     }
 
@@ -2254,7 +2410,7 @@ class _MapPainter extends CustomPainter {
         ridge,
         Paint()
           ..style = PaintingStyle.stroke
-          ..strokeWidth = math.max(1.0, 0.5 * scale)
+          ..strokeWidth = math.max(1.0 * _u, 0.5 * scale)
           ..color = const Color(0xFF4A3520).withValues(alpha: 0.24),
       );
       canvas.save();
@@ -2263,7 +2419,7 @@ class _MapPainter extends CustomPainter {
         ridge,
         Paint()
           ..style = PaintingStyle.stroke
-          ..strokeWidth = math.max(0.8, 0.38 * scale)
+          ..strokeWidth = math.max(0.8 * _u, 0.38 * scale)
           ..color = const Color(0xFFFFF6DC).withValues(alpha: 0.28),
       );
       canvas.restore();
@@ -2280,18 +2436,18 @@ class _MapPainter extends CustomPainter {
       (i.isEven ? dark : light).add(point);
     }
     canvas.drawPoints(
-      PointMode.points,
+      ui.PointMode.points,
       dark,
       Paint()
-        ..strokeWidth = math.max(1.0, 0.42 * scale)
+        ..strokeWidth = math.max(1.0 * _u, 0.42 * scale)
         ..strokeCap = StrokeCap.round
         ..color = const Color(0xFF3E2E1E).withValues(alpha: 0.16),
     );
     canvas.drawPoints(
-      PointMode.points,
+      ui.PointMode.points,
       light,
       Paint()
-        ..strokeWidth = math.max(1.0, 0.42 * scale)
+        ..strokeWidth = math.max(1.0 * _u, 0.42 * scale)
         ..strokeCap = StrokeCap.round
         ..color = const Color(0xFFFFF8E2).withValues(alpha: 0.18),
     );
@@ -2344,7 +2500,7 @@ class _MapPainter extends CustomPainter {
             ),
           Paint()
             ..style = PaintingStyle.stroke
-            ..strokeWidth = math.max(1.0, 0.5 * scale)
+            ..strokeWidth = math.max(1.0 * _u, 0.5 * scale)
             ..color = const Color(0xFF8A6535).withValues(alpha: 0.22),
         );
       }
@@ -2380,7 +2536,7 @@ class _MapPainter extends CustomPainter {
           outward(Offset.lerp(a, b, t0)!),
           outward(Offset.lerp(a, b, t1)!),
           Paint()
-            ..strokeWidth = math.max(1.0, 0.55 * scale)
+            ..strokeWidth = math.max(1.0 * _u, 0.55 * scale)
             ..strokeCap = StrokeCap.round
             ..color = Colors.white.withValues(
               alpha: 0.45 + rng.nextDouble() * 0.4,
@@ -2405,7 +2561,7 @@ class _MapPainter extends CustomPainter {
           ..color =
               (i.isEven ? const Color(0xFF7FD4D8) : const Color(0xFF04283F))
                   .withValues(alpha: i.isEven ? 0.045 : 0.07)
-          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 9),
+          ..maskFilter = MaskFilter.blur(BlurStyle.normal, 9 * _u),
       );
     }
     final specks = <Offset>[
@@ -2413,10 +2569,10 @@ class _MapPainter extends CustomPainter {
         Offset(rng.nextDouble() * size.width, rng.nextDouble() * size.height),
     ];
     canvas.drawPoints(
-      PointMode.points,
+      ui.PointMode.points,
       specks,
       Paint()
-        ..strokeWidth = 1.1
+        ..strokeWidth = 1.1 * _u
         ..strokeCap = StrokeCap.round
         ..color = Colors.white.withValues(alpha: 0.07),
     );
@@ -2450,17 +2606,17 @@ class _MapPainter extends CustomPainter {
       }
     }
     // Gold-ringed port marker: one of the island's only two entrances.
-    canvas.drawCircle(gate, 6.4, Paint()..color = const Color(0xFFF2C14E));
+    canvas.drawCircle(gate, 6.4 * _u, Paint()..color = const Color(0xFFF2C14E));
     canvas.drawCircle(
       gate,
-      6.4,
+      6.4 * _u,
       Paint()
         ..style = PaintingStyle.stroke
-        ..strokeWidth = 2.2
+        ..strokeWidth = 2.2 * _u
         ..color = const Color(0xFF14586E),
     );
-    canvas.drawCircle(gate, 3.4, Paint()..color = Colors.white);
-    canvas.drawCircle(gate, 1.7, Paint()..color = const Color(0xFF14586E));
+    canvas.drawCircle(gate, 3.4 * _u, Paint()..color = Colors.white);
+    canvas.drawCircle(gate, 1.7 * _u, Paint()..color = const Color(0xFF14586E));
   }
 
   bool _pointInPolygon(MapPoint point, List<MapPoint> polygon) {
@@ -2556,7 +2712,7 @@ class _MapPainter extends CustomPainter {
     // water), like the reference picture.
     final paint = Paint()
       ..style = PaintingStyle.stroke
-      ..strokeWidth = math.max(1.1, 0.42 * scale)
+      ..strokeWidth = math.max(1.1 * _u, 0.42 * scale)
       ..strokeCap = StrokeCap.round
       ..color = Colors.white.withValues(alpha: 0.16);
     final random = math.Random(42);
