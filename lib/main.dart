@@ -113,7 +113,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   ),
                   const SizedBox(height: 6),
                   const Text(
-                    'الإصدار 5.7.0 • تحرك مثل الفيديو',
+                    'الإصدار 5.7.1 • تحرك مثل الفيديو',
                     textAlign: TextAlign.center,
                     style: TextStyle(color: kSand, fontSize: 13),
                   ),
