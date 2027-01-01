@@ -129,7 +129,7 @@ void main() {
       for (final group in islandGroups) {
         final cells = territoryDefs
             .where((d) => d.groupId == group.id)
-            .fold(0.0, (sum, d) => sum + area(geometry.polygons[d.id]!));
+            .fold(0.0, (sum, d) => sum + area(geometry.rawPolygons[d.id]!));
         expect(
           cells,
           closeTo(area(geometry.groupOutlines[group.id]!), 0.5),
@@ -153,7 +153,7 @@ void main() {
               best = math.min(best, p.distanceTo(q));
             }
           }
-          expect(best, greaterThan(5.0), reason: '${a.id} vs ${b.id}');
+          expect(best, greaterThan(10.0), reason: '${a.id} vs ${b.id}');
         }
       }
       // Jeddah to Riyadh crosses sea; Riyadh to Diriyah does not.
@@ -238,6 +238,40 @@ void main() {
         expect(group.coastProfile.length, 16, reason: group.id);
       }
     });
+
+    test('v5 map is bigger, islands distinct, territories separated', () {
+      expect(mapWidth, greaterThanOrEqualTo(320));
+      expect(mapHeight, greaterThanOrEqualTo(280));
+      // Every island has its own silhouette recipe.
+      final recipes = islandGroups
+          .map(
+            (g) =>
+                '${g.rotationDegrees}|${g.shapePower}|'
+                '${g.radiusX / g.radiusY}',
+          )
+          .toSet();
+      expect(recipes.length, islandGroups.length);
+      // Display polygons are shrunk, leaving gaps between territories,
+      // while raw cells still tile the island (checked above).
+      final geometry = TerritoryGeometry.instance;
+      double area(List<MapPoint> polygon) {
+        var sum = 0.0;
+        for (var i = 0; i < polygon.length; i++) {
+          final a = polygon[i];
+          final b = polygon[(i + 1) % polygon.length];
+          sum += a.x * b.y - b.x * a.y;
+        }
+        return sum.abs() / 2;
+      }
+
+      for (final def in territoryDefs) {
+        final ratio =
+            area(geometry.polygons[def.id]!) /
+            area(geometry.rawPolygons[def.id]!);
+        expect(ratio, lessThan(0.86), reason: def.id);
+        expect(ratio, greaterThan(0.70), reason: def.id);
+      }
+    });
   });
 
   group('setup and turns', () {
@@ -255,6 +289,28 @@ void main() {
       expect(engine.isHumanTurn, isTrue);
       expect(engine.phase, GamePhase.reinforce);
       expect(engine.reinforcementsRemaining, engine.reinforcementsFor(0));
+    });
+
+    test('every territory in the world starts with exactly 1 troop', () {
+      for (final aiCount in [1, 4, 9]) {
+        final engine = GameEngine.newGame(
+          aiCount: aiCount,
+          difficulty: Difficulty.medium,
+          random: math.Random(aiCount),
+        );
+        for (final def in territoryDefs) {
+          expect(
+            engine.territories[def.id]!.troops,
+            1,
+            reason: '${def.id} with $aiCount AI',
+          );
+        }
+        final total = engine.players.fold(
+          0,
+          (sum, p) => sum + engine.totalTroopsOf(p.id),
+        );
+        expect(total, territoryDefs.length);
+      }
     });
 
     test('reinforcements are at least 3 and scale with territory count', () {
@@ -392,6 +448,101 @@ void main() {
       expect(cutOff.canFortify('yanbu', 'rabigh'), isFalse);
       expect(cutOff.canFortify('yanbu', 'tabuk'), isFalse);
     });
+
+    test('human fortifies far (Riyadh to Tabuk) through owned path', () {
+      // Build an owned chain from Riyadh to Tabuk along real adjacency.
+      final geometry = TerritoryGeometry.instance;
+      final previous = <String, String?>{'riyadh': null};
+      final queue = ['riyadh'];
+      while (queue.isNotEmpty) {
+        final current = queue.removeAt(0);
+        if (current == 'tabuk') break;
+        for (final n in geometry.adjacency[current]!) {
+          if (!previous.containsKey(n)) {
+            previous[n] = current;
+            queue.add(n);
+          }
+        }
+      }
+      final chain = <String>[];
+      String? current = 'tabuk';
+      while (current != null) {
+        chain.add(current);
+        current = previous[current];
+      }
+      expect(chain.length, greaterThan(4)); // genuinely far, multi-island
+      final engine = controlledGame(
+        humanTerritories: {for (final id in chain) id: 2, 'riyadh': 12},
+      );
+      engine.phase = GamePhase.fortify;
+      expect(engine.canFortify('riyadh', 'tabuk'), isTrue);
+      expect(engine.fortifyDestinations('riyadh'), contains('tabuk'));
+      final path = engine.fortifyPath('riyadh', 'tabuk', 0)!;
+      expect(path.first, 'riyadh');
+      expect(path.last, 'tabuk');
+      for (final id in path) {
+        expect(engine.territories[id]!.ownerId, 0, reason: id);
+      }
+      expect(engine.fortify('riyadh', 'tabuk', 8), isTrue);
+      expect(engine.territories['tabuk']!.troops, 10);
+      expect(engine.lastFortifyResult!.path, path);
+
+      // Break the chain: without an owned path the same move is banned.
+      final middle = path[path.length ~/ 2];
+      engine.territories[middle]!.ownerId = 1;
+      expect(engine.fortifyPath('riyadh', 'tabuk', 0), isNull);
+      expect(engine.canFortify('riyadh', 'tabuk'), isFalse);
+    });
+
+    test('AI fortifies under exactly the same owned-path rule', () {
+      final engine = controlledGame(
+        humanTerritories: {'riyadh': 5, 'tabuk': 5},
+      );
+      // AI owns only Riyadh and Tabuk: no owned path, no teleporting.
+      engine.currentPlayerIndex = 1;
+      engine.phase = GamePhase.fortify;
+      // Give the AI those two instead of the human.
+      engine.territories['riyadh']!.ownerId = 1;
+      engine.territories['tabuk']!.ownerId = 1;
+      for (final def in territoryDefs) {
+        if (def.id != 'riyadh' && def.id != 'tabuk') {
+          engine.territories[def.id]!.ownerId = 0;
+        }
+      }
+      expect(engine.canFortify('riyadh', 'tabuk'), isFalse);
+      expect(engine.fortify('riyadh', 'tabuk', 3), isFalse);
+
+      // Give the AI the whole chain: the long move becomes legal.
+      final path = () {
+        final geometry = TerritoryGeometry.instance;
+        final previous = <String, String?>{'riyadh': null};
+        final queue = ['riyadh'];
+        while (queue.isNotEmpty) {
+          final cur = queue.removeAt(0);
+          if (cur == 'tabuk') break;
+          for (final n in geometry.adjacency[cur]!) {
+            if (!previous.containsKey(n)) {
+              previous[n] = cur;
+              queue.add(n);
+            }
+          }
+        }
+        final chain = <String>[];
+        String? cur = 'tabuk';
+        while (cur != null) {
+          chain.add(cur);
+          cur = previous[cur];
+        }
+        return chain;
+      }();
+      for (final id in path) {
+        engine.territories[id]!.ownerId = 1;
+      }
+      expect(engine.canFortify('riyadh', 'tabuk'), isTrue);
+      expect(engine.fortify('riyadh', 'tabuk', 3), isTrue);
+      expect(engine.lastFortifyResult!.path.first, 'riyadh');
+      expect(engine.lastFortifyResult!.path.last, 'tabuk');
+    });
   });
 
   group('deterministic combat (higher number wins, no dice)', () {
@@ -518,7 +669,7 @@ void main() {
       final engine = controlledGame(humanTerritories: {'riyadh': 9});
       final json =
           jsonDecode(jsonEncode(engine.toJson())) as Map<String, dynamic>;
-      json['mapVersion'] = 3; // v3 landmass map
+      json['mapVersion'] = 4; // v4 map
       expect(() => GameEngine.fromJson(json), throwsFormatException);
       json.remove('mapVersion'); // v1
       expect(() => GameEngine.fromJson(json), throwsFormatException);

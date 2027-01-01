@@ -1,6 +1,6 @@
 import 'dart:math' as math;
 
-/// A point in schematic map coordinates (roughly 0..196 wide, 0..180 high).
+/// A point in schematic map coordinates (roughly 0..344 wide, 0..304 high).
 class MapPoint {
   const MapPoint(this.x, this.y);
   final double x;
@@ -28,12 +28,14 @@ class IslandGroup {
     required this.radiusY,
     required this.landColorValue,
     required this.coastProfile,
+    required this.rotationDegrees,
+    required this.shapePower,
   });
   final String id;
   final String nameAr;
 
   /// Landmass centre and radii in schematic map coordinates
-  /// (map is roughly 196 wide, 180 high).
+  /// (map is 344 wide, 304 high).
   final double centerX;
   final double centerY;
   final double radiusX;
@@ -47,224 +49,252 @@ class IslandGroup {
   /// going clockwise in screen coordinates). Every island has its own
   /// profile, so no two coastlines share the same silhouette.
   final List<double> coastProfile;
+
+  /// Coastline rotation and polar shaping exponent. Together with the
+  /// coast profile these give every island its own silhouette: some are
+  /// long and pinched, some broad and boxy, none share a template.
+  final double rotationDegrees;
+  final double shapePower;
 }
+
+/// World size of the v5 map. Much larger than v4 (196x180) so islands
+/// sit in wider sea and territories have room to breathe; the camera
+/// pans/zooms across it on a phone.
+const double mapWidth = 344;
+const double mapHeight = 304;
 
 const List<IslandGroup> islandGroups = [
   IslandGroup(
     id: 'tabuk',
     nameAr: 'جزيرة تبوك',
-    centerX: 30,
-    centerY: 28,
-    radiusX: 25,
-    radiusY: 19,
+    centerX: 48,
+    centerY: 42,
+    radiusX: 38,
+    radiusY: 28,
     landColorValue: 0xFFEBD94E,
     coastProfile: [
-      1.02,
-      0.94,
-      0.88,
-      0.96,
-      1.05,
-      0.98,
-      0.90,
-      0.86,
-      0.94,
-      1.03,
-      0.97,
-      0.89,
+      1.10,
       0.92,
-      1.00,
-      0.95,
+      0.84,
+      0.96,
+      1.14,
+      1.02,
+      0.88,
+      0.82,
+      0.94,
+      1.08,
+      0.98,
+      0.86,
       0.90,
+      1.04,
+      0.96,
+      0.88,
     ],
+    rotationDegrees: -16,
+    shapePower: 1.18,
   ),
   IslandGroup(
     id: 'north',
     nameAr: 'جزيرة الشمال',
-    centerX: 92,
-    centerY: 24,
-    radiusX: 28,
-    radiusY: 17,
+    centerX: 152,
+    centerY: 36,
+    radiusX: 45,
+    radiusY: 25,
     landColorValue: 0xFFC9D66B,
     coastProfile: [
-      0.96,
-      1.04,
-      0.98,
-      0.90,
       0.94,
-      1.02,
-      0.97,
-      0.89,
-      0.93,
+      1.08,
       1.00,
-      0.95,
-      0.88,
+      0.86,
       0.92,
-      0.99,
-      1.03,
-      0.94,
+      1.10,
+      0.98,
+      0.84,
+      0.90,
+      1.04,
+      0.96,
+      0.82,
+      0.90,
+      1.02,
+      1.12,
+      0.92,
     ],
+    rotationDegrees: 5,
+    shapePower: 0.78,
   ),
   IslandGroup(
     id: 'hail_qassim',
     nameAr: 'جزيرة حائل والقصيم',
-    centerX: 84,
-    centerY: 68,
-    radiusX: 27,
-    radiusY: 20,
+    centerX: 138,
+    centerY: 112,
+    radiusX: 42,
+    radiusY: 31,
     landColorValue: 0xFFF0B35E,
     coastProfile: [
-      1.00,
-      0.90,
-      0.96,
-      1.05,
-      0.93,
-      0.87,
-      0.98,
-      1.02,
-      0.91,
-      0.96,
       1.04,
+      0.86,
       0.94,
+      1.14,
+      0.90,
+      0.82,
+      1.00,
+      1.08,
       0.88,
-      0.97,
-      1.01,
-      0.92,
+      0.94,
+      1.12,
+      0.90,
+      0.84,
+      0.98,
+      1.06,
+      0.90,
     ],
+    rotationDegrees: -7,
+    shapePower: 0.92,
   ),
   IslandGroup(
     id: 'madinah',
     nameAr: 'جزيرة المدينة',
-    centerX: 29,
-    centerY: 80,
-    radiusX: 23,
-    radiusY: 22,
+    centerX: 46,
+    centerY: 132,
+    radiusX: 35,
+    radiusY: 37,
     landColorValue: 0xFFB7A6E3,
     coastProfile: [
-      0.94,
-      1.02,
-      0.96,
-      0.89,
-      0.97,
-      1.05,
-      0.92,
-      0.88,
-      0.95,
-      1.00,
       0.90,
+      1.10,
       0.96,
-      1.03,
-      0.93,
-      0.89,
+      0.84,
+      0.94,
+      1.14,
+      0.88,
+      0.82,
+      0.92,
+      1.06,
+      0.86,
       0.98,
+      1.10,
+      0.90,
+      0.84,
+      1.00,
     ],
+    rotationDegrees: 11,
+    shapePower: 1.28,
   ),
   IslandGroup(
     id: 'makkah',
     nameAr: 'جزيرة مكة',
-    centerX: 38,
-    centerY: 132,
-    radiusX: 27,
-    radiusY: 21,
+    centerX: 62,
+    centerY: 224,
+    radiusX: 43,
+    radiusY: 32,
     landColorValue: 0xFFF2A65A,
     coastProfile: [
-      1.03,
-      0.95,
-      0.89,
-      0.97,
-      0.91,
-      1.00,
+      1.12,
       0.94,
-      0.87,
+      0.84,
       0.98,
-      1.05,
-      0.93,
-      0.90,
-      0.96,
-      1.01,
-      0.92,
       0.88,
+      1.06,
+      0.92,
+      0.82,
+      1.00,
+      1.14,
+      0.90,
+      0.86,
+      0.98,
+      1.08,
+      0.90,
+      0.84,
     ],
+    rotationDegrees: -13,
+    shapePower: 1.05,
   ),
   IslandGroup(
     id: 'riyadh',
     nameAr: 'جزيرة الرياض',
-    centerX: 126,
-    centerY: 108,
-    radiusX: 29,
-    radiusY: 23,
+    centerX: 214,
+    centerY: 180,
+    radiusX: 47,
+    radiusY: 36,
     landColorValue: 0xFFE88CA0,
     coastProfile: [
-      0.97,
-      1.05,
-      0.94,
+      0.96,
+      1.12,
+      0.92,
+      0.86,
+      1.04,
       0.90,
       1.00,
-      0.92,
-      0.98,
-      0.89,
-      0.95,
-      1.03,
-      0.91,
-      0.97,
+      0.84,
+      0.94,
+      1.10,
       0.88,
-      0.99,
-      1.02,
-      0.93,
+      0.98,
+      0.82,
+      1.04,
+      1.08,
+      0.92,
     ],
+    rotationDegrees: 7,
+    shapePower: 0.84,
   ),
   IslandGroup(
     id: 'eastern',
     nameAr: 'جزيرة الشرقية',
-    centerX: 168,
-    centerY: 58,
-    radiusX: 24,
-    radiusY: 33,
+    centerX: 288,
+    centerY: 94,
+    radiusX: 36,
+    radiusY: 53,
     landColorValue: 0xFF8FD0C5,
     coastProfile: [
-      0.92,
-      0.98,
-      1.04,
-      0.95,
-      0.89,
-      0.97,
-      1.02,
-      0.93,
       0.88,
-      0.96,
-      1.00,
-      0.91,
-      0.95,
-      1.03,
+      0.98,
+      1.12,
       0.94,
+      0.84,
+      0.96,
+      1.08,
       0.90,
+      0.82,
+      0.94,
+      1.04,
+      0.88,
+      0.92,
+      1.10,
+      0.92,
+      0.86,
     ],
+    rotationDegrees: -5,
+    shapePower: 1.22,
   ),
   IslandGroup(
     id: 'south',
     nameAr: 'جزيرة الجنوب',
-    centerX: 104,
-    centerY: 156,
-    radiusX: 38,
-    radiusY: 17,
+    centerX: 178,
+    centerY: 264,
+    radiusX: 61,
+    radiusY: 27,
     landColorValue: 0xFFF2997A,
     coastProfile: [
-      1.00,
-      0.93,
-      0.98,
+      1.06,
       0.90,
-      0.95,
-      1.04,
+      0.98,
+      0.86,
       0.92,
-      0.88,
-      0.97,
-      1.02,
-      0.94,
-      0.89,
+      1.12,
+      0.90,
+      0.84,
       0.96,
-      1.00,
-      0.91,
-      0.95,
+      1.08,
+      0.92,
+      0.86,
+      0.98,
+      1.04,
+      0.88,
+      0.94,
     ],
+    rotationDegrees: 3,
+    shapePower: 0.74,
   ),
 ];
 
@@ -304,55 +334,55 @@ class TerritoryDef {
   MapPoint get seed => MapPoint(x, y);
 }
 
-/// The 54 territories of the v4 map, grouped into 8 landmasses.
+/// The 54 territories of the v5 map, grouped into 8 landmasses.
 const List<TerritoryDef> territoryDefs = [
   // --- جزيرة تبوك ---
   TerritoryDef(
     id: 'haql',
     nameAr: 'حقل',
     groupId: 'tabuk',
-    x: 16.0,
-    y: 19.2,
+    x: 26.7,
+    y: 29.0,
     captureBonus: 2,
   ),
   TerritoryDef(
     id: 'tabuk',
     nameAr: 'تبوك',
     groupId: 'tabuk',
-    x: 30.0,
-    y: 20.8,
+    x: 48.0,
+    y: 31.4,
     captureBonus: 5,
   ),
   TerritoryDef(
     id: 'duba',
     nameAr: 'ضباء',
     groupId: 'tabuk',
-    x: 17.8,
-    y: 32.0,
+    x: 29.5,
+    y: 47.9,
     captureBonus: 3,
   ),
   TerritoryDef(
     id: 'tayma',
     nameAr: 'تيماء',
     groupId: 'tabuk',
-    x: 38.8,
-    y: 30.4,
+    x: 61.4,
+    y: 45.5,
     captureBonus: 3,
   ),
   TerritoryDef(
     id: 'wajh',
     nameAr: 'الوجه',
     groupId: 'tabuk',
-    x: 23.0,
-    y: 40.0,
+    x: 37.4,
+    y: 59.7,
     captureBonus: 3,
   ),
   TerritoryDef(
     id: 'umluj',
     nameAr: 'أملج',
     groupId: 'tabuk',
-    x: 37.0,
-    y: 40.0,
+    x: 58.6,
+    y: 59.7,
     captureBonus: 3,
   ),
   // --- جزيرة الشمال ---
@@ -360,48 +390,48 @@ const List<TerritoryDef> territoryDefs = [
     id: 'qurayyat',
     nameAr: 'القريات',
     groupId: 'north',
-    x: 75.7,
-    y: 16.9,
+    x: 125.8,
+    y: 25.6,
     captureBonus: 3,
   ),
   TerritoryDef(
     id: 'turayf',
     nameAr: 'طريف',
     groupId: 'north',
-    x: 92.0,
-    y: 15.3,
+    x: 152.0,
+    y: 23.2,
     captureBonus: 3,
   ),
   TerritoryDef(
     id: 'arar',
     nameAr: 'عرعر',
     groupId: 'north',
-    x: 106.5,
-    y: 20.0,
+    x: 175.3,
+    y: 30.1,
     captureBonus: 4,
   ),
   TerritoryDef(
     id: 'sakaka',
     nameAr: 'سكاكا',
     groupId: 'north',
-    x: 81.1,
-    y: 28.0,
+    x: 134.5,
+    y: 41.9,
     captureBonus: 4,
   ),
   TerritoryDef(
     id: 'domat',
     nameAr: 'دومة الجندل',
     groupId: 'north',
-    x: 95.6,
-    y: 28.8,
+    x: 157.8,
+    y: 43.1,
     captureBonus: 3,
   ),
   TerritoryDef(
     id: 'rafha',
     nameAr: 'رفحاء',
     groupId: 'north',
-    x: 108.3,
-    y: 31.1,
+    x: 178.2,
+    y: 46.4,
     captureBonus: 3,
   ),
   // --- جزيرة حائل والقصيم ---
@@ -409,56 +439,56 @@ const List<TerritoryDef> territoryDefs = [
     id: 'hail',
     nameAr: 'حائل',
     groupId: 'hail_qassim',
-    x: 68.9,
-    y: 59.2,
+    x: 114.5,
+    y: 98.4,
     captureBonus: 5,
   ),
   TerritoryDef(
     id: 'baqaa',
     nameAr: 'بقعاء',
     groupId: 'hail_qassim',
-    x: 84.0,
-    y: 57.4,
+    x: 138.0,
+    y: 95.6,
     captureBonus: 3,
   ),
   TerritoryDef(
     id: 'zulfi',
     nameAr: 'الزلفي',
     groupId: 'hail_qassim',
-    x: 99.1,
-    y: 62.7,
+    x: 161.5,
+    y: 103.8,
     captureBonus: 3,
   ),
   TerritoryDef(
     id: 'buraydah',
     nameAr: 'بريدة',
     groupId: 'hail_qassim',
-    x: 89.0,
-    y: 69.8,
+    x: 145.8,
+    y: 114.8,
     captureBonus: 5,
   ),
   TerritoryDef(
     id: 'unaizah',
     nameAr: 'عنيزة',
     groupId: 'hail_qassim',
-    x: 75.6,
-    y: 71.5,
+    x: 124.9,
+    y: 117.4,
     captureBonus: 4,
   ),
   TerritoryDef(
     id: 'rass',
     nameAr: 'الرس',
     groupId: 'hail_qassim',
-    x: 65.5,
-    y: 75.1,
+    x: 109.2,
+    y: 123.0,
     captureBonus: 3,
   ),
   TerritoryDef(
     id: 'majmaah',
     nameAr: 'المجمعة',
     groupId: 'hail_qassim',
-    x: 99.1,
-    y: 76.8,
+    x: 161.5,
+    y: 125.6,
     captureBonus: 3,
   ),
   // --- جزيرة المدينة ---
@@ -466,48 +496,48 @@ const List<TerritoryDef> territoryDefs = [
     id: 'ula',
     nameAr: 'العلا',
     groupId: 'madinah',
-    x: 19.8,
-    y: 68.9,
+    x: 32.0,
+    y: 113.3,
     captureBonus: 4,
   ),
   TerritoryDef(
     id: 'khaybar',
     nameAr: 'خيبر',
     groupId: 'madinah',
-    x: 34.9,
-    y: 68.0,
+    x: 55.0,
+    y: 111.8,
     captureBonus: 3,
   ),
   TerritoryDef(
     id: 'yanbu',
     nameAr: 'ينبع',
     groupId: 'madinah',
-    x: 16.4,
-    y: 81.8,
+    x: 26.8,
+    y: 135.0,
     captureBonus: 4,
   ),
   TerritoryDef(
     id: 'madinah',
     nameAr: 'المدينة',
     groupId: 'madinah',
-    x: 29.8,
-    y: 81.8,
+    x: 47.2,
+    y: 135.0,
     captureBonus: 7,
   ),
   TerritoryDef(
     id: 'hinakiyah',
     nameAr: 'الحناكية',
     groupId: 'madinah',
-    x: 41.6,
-    y: 80.0,
+    x: 65.2,
+    y: 132.0,
     captureBonus: 3,
   ),
   TerritoryDef(
     id: 'badr',
     nameAr: 'بدر',
     groupId: 'madinah',
-    x: 21.4,
-    y: 92.9,
+    x: 34.4,
+    y: 153.7,
     captureBonus: 3,
   ),
   // --- جزيرة مكة ---
@@ -515,48 +545,48 @@ const List<TerritoryDef> territoryDefs = [
     id: 'rabigh',
     nameAr: 'رابغ',
     groupId: 'makkah',
-    x: 22.3,
-    y: 123.2,
+    x: 37.0,
+    y: 210.6,
     captureBonus: 3,
   ),
   TerritoryDef(
     id: 'jeddah',
     nameAr: 'جدة',
     groupId: 'makkah',
-    x: 34.5,
-    y: 124.9,
+    x: 56.4,
+    y: 213.2,
     captureBonus: 7,
   ),
   TerritoryDef(
     id: 'makkah',
     nameAr: 'مكة',
     groupId: 'makkah',
-    x: 46.7,
-    y: 121.4,
+    x: 75.9,
+    y: 207.8,
     captureBonus: 8,
   ),
   TerritoryDef(
     id: 'taif',
     nameAr: 'الطائف',
     groupId: 'makkah',
-    x: 55.4,
-    y: 132.0,
+    x: 89.7,
+    y: 224.0,
     captureBonus: 5,
   ),
   TerritoryDef(
     id: 'lith',
     nameAr: 'الليث',
     groupId: 'makkah',
-    x: 27.5,
-    y: 140.8,
+    x: 45.3,
+    y: 237.4,
     captureBonus: 3,
   ),
   TerritoryDef(
     id: 'qunfudhah',
     nameAr: 'القنفذة',
     groupId: 'makkah',
-    x: 43.2,
-    y: 141.7,
+    x: 70.3,
+    y: 238.8,
     captureBonus: 3,
   ),
   // --- جزيرة الرياض ---
@@ -564,64 +594,64 @@ const List<TerritoryDef> territoryDefs = [
     id: 'dawadmi',
     nameAr: 'الدوادمي',
     groupId: 'riyadh',
-    x: 110.3,
-    y: 97.5,
+    x: 188.6,
+    y: 163.6,
     captureBonus: 3,
   ),
   TerritoryDef(
     id: 'afif',
     nameAr: 'عفيف',
     groupId: 'riyadh',
-    x: 108.6,
-    y: 108.0,
+    x: 185.8,
+    y: 180.0,
     captureBonus: 2,
   ),
   TerritoryDef(
     id: 'shaqra',
     nameAr: 'شقراء',
     groupId: 'riyadh',
-    x: 120.8,
-    y: 95.7,
+    x: 205.6,
+    y: 160.7,
     captureBonus: 3,
   ),
   TerritoryDef(
     id: 'diriyah',
     nameAr: 'الدرعية',
     groupId: 'riyadh',
-    x: 131.2,
-    y: 101.0,
+    x: 222.4,
+    y: 169.0,
     captureBonus: 3,
   ),
   TerritoryDef(
     id: 'riyadh',
     nameAr: 'الرياض',
     groupId: 'riyadh',
-    x: 141.7,
-    y: 108.0,
+    x: 239.4,
+    y: 180.0,
     captureBonus: 10,
   ),
   TerritoryDef(
     id: 'kharj',
     nameAr: 'الخرج',
     groupId: 'riyadh',
-    x: 134.7,
-    y: 118.5,
+    x: 228.1,
+    y: 196.4,
     captureBonus: 4,
   ),
   TerritoryDef(
     id: 'aflaj',
     nameAr: 'الأفلاج',
     groupId: 'riyadh',
-    x: 120.8,
-    y: 120.3,
+    x: 205.6,
+    y: 199.3,
     captureBonus: 3,
   ),
   TerritoryDef(
     id: 'wadi_dawasir',
     nameAr: 'وادي الدواسر',
     groupId: 'riyadh',
-    x: 106.9,
-    y: 116.8,
+    x: 183.0,
+    y: 193.8,
     captureBonus: 3,
   ),
   // --- جزيرة الشرقية ---
@@ -629,56 +659,56 @@ const List<TerritoryDef> territoryDefs = [
     id: 'hafar',
     nameAr: 'حفر الباطن',
     groupId: 'eastern',
-    x: 159.6,
-    y: 39.5,
+    x: 275.4,
+    y: 64.3,
     captureBonus: 4,
   ),
   TerritoryDef(
     id: 'khafji',
     nameAr: 'الخفجي',
     groupId: 'eastern',
-    x: 174.7,
-    y: 37.7,
+    x: 298.0,
+    y: 61.4,
     captureBonus: 3,
   ),
   TerritoryDef(
     id: 'jubail',
     nameAr: 'الجبيل',
     groupId: 'eastern',
-    x: 178.1,
-    y: 52.5,
+    x: 303.1,
+    y: 85.2,
     captureBonus: 4,
   ),
   TerritoryDef(
     id: 'dammam',
     nameAr: 'الدمام',
     groupId: 'eastern',
-    x: 168.0,
-    y: 61.7,
+    x: 288.0,
+    y: 99.9,
     captureBonus: 6,
   ),
   TerritoryDef(
     id: 'ahsa',
     nameAr: 'الأحساء',
     groupId: 'eastern',
-    x: 159.6,
-    y: 72.8,
+    x: 275.4,
+    y: 117.8,
     captureBonus: 5,
   ),
   TerritoryDef(
     id: 'salwa',
     nameAr: 'سلوى',
     groupId: 'eastern',
-    x: 176.4,
-    y: 74.6,
+    x: 300.6,
+    y: 120.7,
     captureBonus: 2,
   ),
   TerritoryDef(
     id: 'yabrin',
     nameAr: 'يبرين',
     groupId: 'eastern',
-    x: 161.3,
-    y: 80.2,
+    x: 278.0,
+    y: 129.7,
     captureBonus: 2,
   ),
   // --- جزيرة الجنوب ---
@@ -686,69 +716,69 @@ const List<TerritoryDef> territoryDefs = [
     id: 'baha',
     nameAr: 'الباحة',
     groupId: 'south',
-    x: 81.5,
-    y: 148.9,
+    x: 141.9,
+    y: 252.7,
     captureBonus: 3,
   ),
   TerritoryDef(
     id: 'bisha',
     nameAr: 'بيشة',
     groupId: 'south',
-    x: 92.7,
-    y: 154.2,
+    x: 159.9,
+    y: 261.1,
     captureBonus: 3,
   ),
   TerritoryDef(
     id: 'abha',
     nameAr: 'أبها',
     groupId: 'south',
-    x: 85.2,
-    y: 163.1,
+    x: 147.8,
+    y: 275.3,
     captureBonus: 5,
   ),
   TerritoryDef(
     id: 'khamis',
     nameAr: 'خميس مشيط',
     groupId: 'south',
-    x: 100.2,
-    y: 161.4,
+    x: 171.9,
+    y: 272.6,
     captureBonus: 4,
   ),
   TerritoryDef(
     id: 'jazan',
     nameAr: 'جازان',
     groupId: 'south',
-    x: 77.7,
-    y: 159.6,
+    x: 135.8,
+    y: 269.7,
     captureBonus: 4,
   ),
   TerritoryDef(
     id: 'najran',
     nameAr: 'نجران',
     groupId: 'south',
-    x: 115.3,
-    y: 157.8,
+    x: 196.1,
+    y: 266.9,
     captureBonus: 4,
   ),
   TerritoryDef(
     id: 'sharurah',
     nameAr: 'شرورة',
     groupId: 'south',
-    x: 124.7,
-    y: 150.6,
+    x: 211.2,
+    y: 255.4,
     captureBonus: 3,
   ),
   TerritoryDef(
     id: 'empty_quarter',
     nameAr: 'الربع الخالي',
     groupId: 'south',
-    x: 122.8,
-    y: 164.0,
+    x: 208.2,
+    y: 276.7,
     captureBonus: 2,
   ),
 ];
 
-/// Island pairs that are neighbours on the v4 map. Every pair is
+/// Island pairs that are neighbours on the v5 map. Every pair is
 /// joined by at least two separate sea gates (see [seaRoutes]), with
 /// different endpoint territories on each side, so no island can be
 /// sealed off by holding a single crossing.
@@ -817,6 +847,7 @@ const List<(String, String)> seaRoutes = [
 class TerritoryGeometry {
   TerritoryGeometry._(
     this.polygons,
+    this.rawPolygons,
     this.groupOutlines,
     this.adjacency,
     this.labelAnchors,
@@ -828,15 +859,29 @@ class TerritoryGeometry {
       for (final group in islandGroups) group.id: _landmassOutline(group),
     };
 
-    final polygons = <String, List<MapPoint>>{};
+    final rawPolygons = <String, List<MapPoint>>{};
     for (final def in territoryDefs) {
       var cell = groupOutlines[def.groupId]!;
       for (final other in territoryDefs) {
         if (other.groupId != def.groupId || other.id == def.id) continue;
         cell = _clipCloserTo(cell, def.seed, other.seed);
       }
-      polygons[def.id] = cell;
+      rawPolygons[def.id] = cell;
     }
+    // Display polygons are pulled toward each territory's seed, so a
+    // clear sandy gap separates neighbouring territories on the bigger
+    // v5 map. Adjacency/hit-testing use the raw tiling cells, so the
+    // gaps never change who borders whom.
+    final polygons = <String, List<MapPoint>>{
+      for (final def in territoryDefs)
+        def.id: [
+          for (final point in rawPolygons[def.id]!)
+            MapPoint(
+              def.seed.x + (point.x - def.seed.x) * territoryGapShrink,
+              def.seed.y + (point.y - def.seed.y) * territoryGapShrink,
+            ),
+        ],
+    };
 
     // Adjacency inside an island comes from the geometry itself: two
     // territories are neighbours exactly when their drawn polygons
@@ -851,7 +896,10 @@ class TerritoryGeometry {
         final a = territoryDefs[i];
         final b = territoryDefs[j];
         if (a.groupId != b.groupId) continue;
-        final shared = _sharedBorderLength(polygons[a.id]!, polygons[b.id]!);
+        final shared = _sharedBorderLength(
+          rawPolygons[a.id]!,
+          rawPolygons[b.id]!,
+        );
         if (shared > 0.05) {
           sharedBorderLengths['${a.id}|${b.id}'] = shared;
         }
@@ -871,6 +919,7 @@ class TerritoryGeometry {
     };
     return TerritoryGeometry._(
       polygons,
+      rawPolygons,
       groupOutlines,
       adjacency,
       labelAnchors,
@@ -878,9 +927,17 @@ class TerritoryGeometry {
     );
   }
 
-  /// Territory polygons; the territories of one landmass exactly tile
-  /// that landmass outline.
+  /// Display territory polygons, shrunk toward their seeds so visible
+  /// gaps separate neighbouring territories.
   final Map<String, List<MapPoint>> polygons;
+
+  /// Unshrunk Voronoi cells; the territories of one landmass exactly
+  /// tile that landmass outline. Used for adjacency and hit-testing.
+  final Map<String, List<MapPoint>> rawPolygons;
+
+  /// How far display polygons are pulled toward their seeds (1 = no
+  /// gap). 0.89 leaves a clear sandy separation between territories.
+  static const double territoryGapShrink = 0.89;
 
   /// Outline polygon of each landmass, keyed by group id.
   final Map<String, List<MapPoint>> groupOutlines;
@@ -915,10 +972,10 @@ class TerritoryGeometry {
   /// tap on a phone.
   String? territoryAt(MapPoint point) {
     for (final def in territoryDefs) {
-      if (_pointInPolygon(point, polygons[def.id]!)) return def.id;
+      if (_pointInPolygon(point, rawPolygons[def.id]!)) return def.id;
     }
     String? nearest;
-    var nearestDistance = 9.0;
+    var nearestDistance = 15.0;
     for (final def in territoryDefs) {
       final distance = point.distanceTo(def.seed);
       if (distance < nearestDistance) {
@@ -935,8 +992,11 @@ class TerritoryGeometry {
 /// each island has a distinct, clearly fractured coastline rather
 /// than the same wobbling oval.
 List<MapPoint> _landmassOutline(IslandGroup group) {
-  const points = 128;
+  const points = 160;
   final profile = group.coastProfile;
+  final rotation = group.rotationDegrees * math.pi / 180;
+  double shaped(double value) =>
+      value.sign * math.pow(value.abs(), group.shapePower).toDouble();
   return [
     for (var i = 0; i < points; i++)
       () {
@@ -948,9 +1008,15 @@ List<MapPoint> _landmassOutline(IslandGroup group) {
         final scale =
             profile[index] * (1 - smooth) +
             profile[(index + 1) % profile.length] * smooth;
+        final localX = shaped(math.cos(angle)) * group.radiusX * scale;
+        final localY = shaped(math.sin(angle)) * group.radiusY * scale;
         return MapPoint(
-          group.centerX + math.cos(angle) * group.radiusX * scale,
-          group.centerY + math.sin(angle) * group.radiusY * scale,
+          group.centerX +
+              localX * math.cos(rotation) -
+              localY * math.sin(rotation),
+          group.centerY +
+              localX * math.sin(rotation) +
+              localY * math.cos(rotation),
         );
       }(),
   ];

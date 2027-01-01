@@ -22,8 +22,7 @@ class GameScreen extends StatefulWidget {
   State<GameScreen> createState() => _GameScreenState();
 }
 
-class _GameScreenState extends State<GameScreen>
-    with SingleTickerProviderStateMixin {
+class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
   GameEngine get engine => widget.engine;
 
   String? _selectedId;
@@ -40,6 +39,12 @@ class _GameScreenState extends State<GameScreen>
   bool _animCaptured = false;
   String? _animLabel;
 
+  // Fortify route animation: troops travel the owned path territory
+  // by territory, for the human and AI alike, so a long move (say
+  // Riyadh to Tabuk through owned land) is visibly legal.
+  late final AnimationController _fortifyController;
+  List<String>? _fortifyPath;
+
   final _mapKey = GlobalKey<_MapViewState>();
 
   @override
@@ -49,6 +54,10 @@ class _GameScreenState extends State<GameScreen>
     _attackController = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 1000),
+    );
+    _fortifyController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 900),
     );
     GameStorage.loadSettings().then((settings) {
       if (!mounted) return;
@@ -75,6 +84,7 @@ class _GameScreenState extends State<GameScreen>
   @override
   void dispose() {
     _attackController.dispose();
+    _fortifyController.dispose();
     super.dispose();
   }
 
@@ -118,7 +128,7 @@ class _GameScreenState extends State<GameScreen>
 
   MapPoint _centroidOf(int playerId) {
     final owned = engine.territoriesOf(playerId);
-    if (owned.isEmpty) return const MapPoint(98, 90);
+    if (owned.isEmpty) return const MapPoint(mapWidth / 2, mapHeight / 2);
     var x = 0.0, y = 0.0;
     for (final id in owned) {
       final seed = engine.defOf(id).seed;
@@ -182,6 +192,33 @@ class _GameScreenState extends State<GameScreen>
     });
   }
 
+  /// Camera follows the whole owned route while soldier dots travel
+  /// it, so long fortifications read as movement through connected
+  /// territory rather than teleporting.
+  Future<void> _playFortifyAnimation(FortifyResult result) async {
+    if (!mounted || result.path.length < 2) return;
+    setState(
+      () => _animLabel =
+          'نقل ${result.count} جنود: '
+          '${engine.defOf(result.fromId).nameAr} ← '
+          '${engine.defOf(result.toId).nameAr} عبر مناطقه المترابطة',
+    );
+    await _focusCamera([for (final id in result.path) engine.defOf(id).seed]);
+    if (!mounted) return;
+    setState(() => _fortifyPath = result.path);
+    final perLeg = 260 + 90 * result.path.length;
+    _fortifyController.duration = Duration(
+      milliseconds: perLeg.clamp(700, 1800),
+    );
+    await _fortifyController.forward(from: 0);
+    await Future<void>.delayed(_resultPause);
+    if (!mounted) return;
+    setState(() {
+      _fortifyPath = null;
+      _animLabel = null;
+    });
+  }
+
   // --- AI loop ---------------------------------------------------------------
 
   Future<void> _maybeRunAi() async {
@@ -224,7 +261,13 @@ class _GameScreenState extends State<GameScreen>
       }
       if (!mounted) break;
       if (engine.phase != GamePhase.finished) {
-        engine.aiFortifyAndEnd();
+        final fortifyMove = engine.aiFortify();
+        _refresh();
+        if (fortifyMove != null) {
+          await _playFortifyAnimation(fortifyMove);
+        }
+        if (!mounted) break;
+        engine.endTurn();
       }
       _selectedId = null;
       _refresh();
@@ -471,6 +514,8 @@ class _GameScreenState extends State<GameScreen>
 
   Future<void> _showFortifyDialog(String fromId, String toId) async {
     final max = engine.territories[fromId]!.troops - 1;
+    final path = engine.fortifyPath(fromId, toId, 0) ?? [fromId, toId];
+    final routeNames = path.map((id) => engine.defOf(id).nameAr).join(' ← ');
     var count = max;
     final confirmed = await showDialog<bool>(
       context: context,
@@ -483,6 +528,11 @@ class _GameScreenState extends State<GameScreen>
           content: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
+              Text(
+                'المسار عبر مناطقك المترابطة:\n$routeNames',
+                textAlign: TextAlign.center,
+              ),
+              const SizedBox(height: 10),
               Text('انقل $count جنديًا'),
               Slider(
                 value: count.toDouble(),
@@ -507,7 +557,15 @@ class _GameScreenState extends State<GameScreen>
         ),
       ),
     );
-    if (confirmed == true) {
+    if (confirmed == true && mounted) {
+      final move = FortifyResult(
+        fromId: fromId,
+        toId: toId,
+        count: count,
+        path: path,
+      );
+      await _playFortifyAnimation(move);
+      if (!mounted) return;
       engine.fortify(fromId, toId, count);
       _selectedId = toId;
       _refresh();
@@ -528,7 +586,10 @@ class _GameScreenState extends State<GameScreen>
       GamePhase.attack =>
         'اختر منطقة لك فيها جنديان فأكثر، ثم منطقة عدو مرتبطة بها',
       GamePhase.fortify =>
-        'اختر منطقة لك، ثم منطقة مترابطة معها عبر مناطقك، أو أنهِ دورك',
+        _selectedId == null
+            ? 'التحصين: اختر منطقة لك فيها جنود فائضون'
+            : 'اختر أي منطقة مضيئة لك مهما بعدت — النقل يمر عبر '
+                  'مناطقك المترابطة، مو شرط اتصال مباشر',
       GamePhase.finished => 'انتهت اللعبة',
     };
   }
@@ -588,7 +649,10 @@ class _GameScreenState extends State<GameScreen>
               ),
             Expanded(
               child: AnimatedBuilder(
-                animation: _attackController,
+                animation: Listenable.merge([
+                  _attackController,
+                  _fortifyController,
+                ]),
                 builder: (context, _) => _MapView(
                   key: _mapKey,
                   engine: engine,
@@ -598,6 +662,8 @@ class _GameScreenState extends State<GameScreen>
                   animToId: _animToId,
                   animProgress: _attackController.value,
                   animCaptured: _animCaptured,
+                  fortifyPath: _fortifyPath,
+                  fortifyProgress: _fortifyController.value,
                   onTapTerritory: _onTerritoryTap,
                 ),
               ),
@@ -1043,6 +1109,8 @@ class _MapView extends StatefulWidget {
     required this.animToId,
     required this.animProgress,
     required this.animCaptured,
+    required this.fortifyPath,
+    required this.fortifyProgress,
     required this.onTapTerritory,
   });
 
@@ -1053,6 +1121,8 @@ class _MapView extends StatefulWidget {
   final String? animToId;
   final double animProgress;
   final bool animCaptured;
+  final List<String>? fortifyPath;
+  final double fortifyProgress;
   final void Function(String territoryId) onTapTerritory;
 
   @override
@@ -1077,8 +1147,8 @@ class _MapViewState extends State<_MapView>
   Offset _camFromPan = Offset.zero;
   Offset _camToPan = Offset.zero;
 
-  static const double _mapWidth = 196;
-  static const double _mapHeight = 180;
+  static const double _mapWidth = mapWidth;
+  static const double _mapHeight = mapHeight;
 
   @override
   void initState() {
@@ -1131,12 +1201,12 @@ class _MapViewState extends State<_MapView>
     var targetZoom = zoom ?? 1.6;
     if (zoom == null) {
       // Fit both ends of the attack with comfortable padding.
-      const pad = 30.0;
+      const pad = 54.0;
       final fitX = _viewport.width / ((maxX - minX + pad) * _baseScale);
       final fitY = _viewport.height / ((maxY - minY + pad) * _baseScale);
-      targetZoom = math.min(fitX, fitY).clamp(1.15, 2.3);
+      targetZoom = math.min(fitX, fitY).clamp(0.85, 3.2);
     }
-    targetZoom = targetZoom.clamp(1.0, 3.5);
+    targetZoom = targetZoom.clamp(0.8, 4.5);
     final scale = _baseScale * targetZoom;
     final targetPan = _clampPan(
       Offset((_mapWidth / 2 - mid.x) * scale, (_mapHeight / 2 - mid.y) * scale),
@@ -1189,7 +1259,7 @@ class _MapViewState extends State<_MapView>
               },
               onScaleUpdate: (details) {
                 setState(() {
-                  _zoom = (_startZoom * details.scale).clamp(1.0, 3.5);
+                  _zoom = (_startZoom * details.scale).clamp(0.8, 4.5);
                   _pan = _clampPan(
                     _startPan + (details.localFocalPoint - _startFocal),
                     _zoom,
@@ -1206,6 +1276,8 @@ class _MapViewState extends State<_MapView>
                   animToId: widget.animToId,
                   animProgress: widget.animProgress,
                   animCaptured: widget.animCaptured,
+                  fortifyPath: widget.fortifyPath,
+                  fortifyProgress: widget.fortifyProgress,
                   scale: scale,
                   origin: origin,
                 ),
@@ -1219,12 +1291,12 @@ class _MapViewState extends State<_MapView>
                   IconButton.filledTonal(
                     icon: const Icon(Icons.add),
                     onPressed: () =>
-                        setState(() => _zoom = (_zoom * 1.3).clamp(1, 3.5)),
+                        setState(() => _zoom = (_zoom * 1.3).clamp(0.8, 4.5)),
                   ),
                   IconButton.filledTonal(
                     icon: const Icon(Icons.remove),
                     onPressed: () => setState(() {
-                      _zoom = (_zoom / 1.3).clamp(1, 3.5);
+                      _zoom = (_zoom / 1.3).clamp(0.8, 4.5);
                       _pan = _clampPan(_pan, _zoom);
                     }),
                   ),
@@ -1254,6 +1326,8 @@ class _MapPainter extends CustomPainter {
     required this.animToId,
     required this.animProgress,
     required this.animCaptured,
+    required this.fortifyPath,
+    required this.fortifyProgress,
     required this.scale,
     required this.origin,
   });
@@ -1265,6 +1339,8 @@ class _MapPainter extends CustomPainter {
   final String? animToId;
   final double animProgress;
   final bool animCaptured;
+  final List<String>? fortifyPath;
+  final double fortifyProgress;
   final double scale;
   final Offset origin;
 
@@ -1335,6 +1411,9 @@ class _MapPainter extends CustomPainter {
           ..strokeWidth = math.max(5, 2.1 * scale)
           ..color = const Color(0xFFF6E3B4).withValues(alpha: 0.9),
       );
+      // Sandy island base: the gaps between shrunk territory polygons
+      // show this, separating neighbours clearly on the bigger map.
+      canvas.drawPath(outlinePath, Paint()..color = const Color(0xFFF3DFAE));
       final landColor = Color(group.landColorValue);
       for (final def in territoryDefs.where((d) => d.groupId == group.id)) {
         final path = _pathOf(geometry.polygons[def.id]!);
@@ -1491,6 +1570,28 @@ class _MapPainter extends CustomPainter {
       );
     }
 
+    // In the fortify phase, faint gold lines from the selected source
+    // to every reachable destination prove distant owned territories
+    // are valid targets, not only directly connected ones.
+    if (engine.phase == GamePhase.fortify &&
+        selectedId != null &&
+        fortifyPath == null) {
+      final from = _toScreen(geometry.labelAnchors[selectedId!]!);
+      for (final id in highlighted) {
+        canvas.drawLine(
+          from,
+          _toScreen(geometry.labelAnchors[id]!),
+          Paint()
+            ..color = kGold.withValues(alpha: 0.38)
+            ..strokeWidth = 1.8
+            ..strokeCap = StrokeCap.round,
+        );
+      }
+    }
+    if (fortifyPath != null && fortifyPath!.length >= 2) {
+      _paintFortifyRoute(canvas, geometry);
+    }
+
     // Attack animation on top of everything.
     if (animFromId != null && animToId != null) {
       _paintAttack(canvas, geometry);
@@ -1603,7 +1704,7 @@ class _MapPainter extends CustomPainter {
   ) {
     final from = _toScreen(geometry.labelAnchors[fromId]!);
     final to = _toScreen(geometry.labelAnchors[toId]!);
-    final polygon = geometry.polygons[fromId]!;
+    final polygon = geometry.rawPolygons[fromId]!;
     // Walk from the territory centre toward the other island and mark
     // the last point still inside this territory: the gate on its coast.
     var gate = from;
@@ -1643,6 +1744,80 @@ class _MapPainter extends CustomPainter {
       if (intersects) inside = !inside;
     }
     return inside;
+  }
+
+  /// Gold route through every owned territory on the fortify path,
+  /// with soldier dots travelling it leg by leg.
+  void _paintFortifyRoute(Canvas canvas, TerritoryGeometry geometry) {
+    final points = [
+      for (final id in fortifyPath!) _toScreen(geometry.labelAnchors[id]!),
+    ];
+    final progress = fortifyProgress.clamp(0.0, 1.0);
+    // Full route, faint, so the whole owned chain is visible.
+    final full = Path()..moveTo(points.first.dx, points.first.dy);
+    for (final point in points.skip(1)) {
+      full.lineTo(point.dx, point.dy);
+    }
+    canvas.drawPath(
+      full,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 3
+        ..strokeCap = StrokeCap.round
+        ..strokeJoin = StrokeJoin.round
+        ..color = kGold.withValues(alpha: 0.35),
+    );
+    // Travelled portion, bright.
+    final legs = points.length - 1;
+    final travelled = progress * legs;
+    final bright = Path()..moveTo(points.first.dx, points.first.dy);
+    for (var i = 0; i < legs; i++) {
+      final legProgress = (travelled - i).clamp(0.0, 1.0);
+      if (legProgress <= 0) break;
+      final end = Offset.lerp(points[i], points[i + 1], legProgress)!;
+      bright.lineTo(end.dx, end.dy);
+    }
+    canvas.drawPath(
+      bright,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 4.5
+        ..strokeCap = StrokeCap.round
+        ..strokeJoin = StrokeJoin.round
+        ..color = kGold,
+    );
+    // Waypoint rings on intermediate owned territories.
+    for (final point in points) {
+      canvas.drawCircle(
+        point,
+        6,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 2.4
+          ..color = kGold,
+      );
+    }
+    // Soldier dots along the route.
+    Offset pointAt(double t) {
+      final scaled = (t.clamp(0.0, 1.0) * legs);
+      final leg = math.min(scaled.floor(), legs - 1);
+      return Offset.lerp(points[leg], points[leg + 1], scaled - leg)!;
+    }
+
+    for (var i = 0; i < 3; i++) {
+      final t = progress - i * 0.05;
+      if (t <= 0) continue;
+      final point = pointAt(t);
+      canvas.drawCircle(point, 6 - i.toDouble(), Paint()..color = Colors.white);
+      canvas.drawCircle(
+        point,
+        6 - i.toDouble(),
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.8
+          ..color = kGold,
+      );
+    }
   }
 
   void _paintWaves(Canvas canvas, Size size) {
@@ -1794,7 +1969,8 @@ void showHowToPlay(BuildContext context) {
       title: const Text('طريقة اللعب'),
       content: const SingleChildScrollView(
         child: Text(
-          'هدفك: السيطرة على مناطق السعودية الـ54 كلها. الخريطة '
+          'هدفك: السيطرة على مناطق السعودية الـ54 كلها. كل منطقة '
+          'في العالم تبدأ بجندي واحد فقط، لك وللخصوم. الخريطة '
           'جزر كبرى مثل جزيرة تبوك وجزيرة الرياض، وكل جزيرة كتلة أرض '
           'وحدة بلون ثابت مقسمة من داخلها لمناطق بحدود داكنة، ولون '
           'مالك كل منطقة يبين في دائرة عدد الجنود فيها. الخطوط '
@@ -1809,7 +1985,12 @@ void showHowToPlay(BuildContext context) {
           'وتخسر المهاجمين وينقص المدافعون بقدرهم (التعادل يبقي '
           'للمدافع جنديًا واحدًا). الكاميرا تنتقل مع كل هجوم ومع '
           'دور كل لاعب.\n'
-          '٣) التحصين: انقل قوات فقط عبر مسار مترابط من مناطقك (حدود برية أو بوابات بحرية متقطعة)، حتى داخل الجزيرة نفسها. لكل جزيرة بوابتان بحريتان على الأقل مع جاراتها.\n\n'
+          '٣) التحصين: انقل قوات من أي منطقة لك إلى أي منطقة لك '
+          'مهما بعدت (من الرياض إلى تبوك مثلًا) إذا كان بينهما مسار '
+          'متصل عبر مناطقك برًا أو ببوابات بحرية — مو شرط اتصال '
+          'مباشر، والقاعدة نفسها لك وللخصوم، ويظهر لك المسار '
+          'وحركة الجنود عليه. إذا ما فيه مسار مملوك ما يصير النقل. '
+          'لكل جزيرة بوابتان بحريتان على الأقل مع جاراتها.\n\n'
           'الشريط العلوي يبين جنودك ومناطقك وبطاقاتك وعدد اللاعبين '
           'المتبقين، والشريط السفلي يبين كل لاعب وبطاقاته وجنوده '
           'ومناطقه.\n\n'

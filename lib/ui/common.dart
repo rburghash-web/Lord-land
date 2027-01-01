@@ -78,7 +78,7 @@ ThemeData lordLandTheme() {
 
 /// Local persistence: saved game, lifetime stats, and settings.
 class GameStorage {
-  static const _saveKey = 'lord_land_saved_game_v4';
+  static const _saveKey = 'lord_land_saved_game_v5';
   static const _statsKey = 'lord_land_stats_v1';
   static const _settingsKey = 'lord_land_settings_v1';
 

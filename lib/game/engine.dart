@@ -89,6 +89,24 @@ class AttackResult {
   int get remainingTroops => captured ? attackingTroops - defendingTroops : 0;
 }
 
+/// A completed fortification move, with the owned path it travelled
+/// so the UI can draw/animate the route for human and AI alike.
+class FortifyResult {
+  const FortifyResult({
+    required this.fromId,
+    required this.toId,
+    required this.count,
+    required this.path,
+  });
+  final String fromId;
+  final String toId;
+  final int count;
+
+  /// Territory ids from source to destination, inclusive, every one
+  /// owned by the moving player.
+  final List<String> path;
+}
+
 /// Pure game logic for Lord-land. No Flutter imports, so it is unit-testable.
 class GameEngine {
   GameEngine._({
@@ -116,6 +134,9 @@ class GameEngine {
   String? pendingMoveFromId;
   String? pendingMoveToId;
   int pendingMoveMin = 1;
+
+  /// Most recent fortification (human or AI), for route animation.
+  FortifyResult? lastFortifyResult;
 
   int? winnerId;
   bool humanEliminated = false;
@@ -171,27 +192,10 @@ class GameEngine {
       );
     }
 
-    const startingTroops = {
-      2: 60,
-      3: 48,
-      4: 40,
-      5: 34,
-      6: 30,
-      7: 27,
-      8: 24,
-      9: 22,
-      10: 20,
-    };
-    for (final player in players) {
-      final owned = ids
-          .where((id) => territories[id]!.ownerId == player.id)
-          .toList();
-      var extra = (startingTroops[players.length] ?? 20) - owned.length;
-      while (extra > 0) {
-        territories[owned[rng.nextInt(owned.length)]]!.troops++;
-        extra--;
-      }
-    }
+    // Owner-specified v5 start: every territory in the world begins
+    // with exactly 1 troop, for the human and every AI. No extra
+    // starting armies; the first turn's normal reinforcements are
+    // what builds the first attacking force.
 
     final engine = GameEngine._(
       players: players,
@@ -407,24 +411,42 @@ class GameEngine {
   /// inside an island and dashed sea gates between islands both count
   /// as links, but every territory on the path must be theirs. Owning
   /// two territories on the same island is not enough on its own.
-  bool isConnectedThroughOwn(String fromId, String toId, int playerId) {
+  bool isConnectedThroughOwn(String fromId, String toId, int playerId) =>
+      fortifyPath(fromId, toId, playerId) != null;
+
+  /// Shortest path from [fromId] to [toId] staying entirely within
+  /// territories owned by [playerId] (land borders and dashed sea
+  /// gates both count), or null when no owned path exists. This is
+  /// the one fortification rule for the human and every AI: distance
+  /// does not matter — Riyadh to Tabuk is allowed when the whole
+  /// route is yours — and direct adjacency is never required.
+  List<String>? fortifyPath(String fromId, String toId, int playerId) {
     if (territories[fromId]?.ownerId != playerId ||
         territories[toId]?.ownerId != playerId) {
-      return false;
+      return null;
     }
-    final visited = <String>{fromId};
+    final previous = <String, String?>{fromId: null};
     final queue = <String>[fromId];
-    while (queue.isNotEmpty) {
-      final current = queue.removeLast();
-      if (current == toId) return true;
+    var head = 0;
+    while (head < queue.length) {
+      final current = queue[head++];
+      if (current == toId) break;
       for (final neighbor in TerritoryGeometry.instance.adjacency[current]!) {
         if (territories[neighbor]!.ownerId == playerId &&
-            visited.add(neighbor)) {
+            !previous.containsKey(neighbor)) {
+          previous[neighbor] = current;
           queue.add(neighbor);
         }
       }
     }
-    return false;
+    if (!previous.containsKey(toId)) return null;
+    final path = <String>[];
+    String? current = toId;
+    while (current != null) {
+      path.add(current);
+      current = previous[current];
+    }
+    return path.reversed.toList();
   }
 
   /// Every territory troops may fortify into from [fromId] right now:
@@ -437,9 +459,9 @@ class GameEngine {
         .toSet();
   }
 
-  /// Fortification is allowed only along a connected path of own
-  /// territories (see [isConnectedThroughOwn]); there is no direct
-  /// island-to-island or same-island jump without that link.
+  /// Fortification is allowed along any connected path of own
+  /// territories (see [fortifyPath]), however long, for the human
+  /// and AI alike; only a jump without an owned path is forbidden.
   bool canFortify(String fromId, String toId) {
     if (phase != GamePhase.fortify || fromId == toId) return false;
     final from = territories[fromId];
@@ -458,7 +480,16 @@ class GameEngine {
     if (count < 1 || count > territories[fromId]!.troops - 1) return false;
     territories[fromId]!.troops -= count;
     territories[toId]!.troops += count;
-    _addLog('${currentPlayer.name} نقل $count جنود إلى ${defOf(toId).nameAr}.');
+    lastFortifyResult = FortifyResult(
+      fromId: fromId,
+      toId: toId,
+      count: count,
+      path: fortifyPath(fromId, toId, currentPlayer.id) ?? [fromId, toId],
+    );
+    _addLog(
+      '${currentPlayer.name} نقل $count جنود من ${defOf(fromId).nameAr} '
+      'إلى ${defOf(toId).nameAr} عبر مناطقه المترابطة.',
+    );
     return true;
   }
 
@@ -618,7 +649,11 @@ class GameEngine {
     return result;
   }
 
-  void aiFortifyAndEnd() {
+  /// AI fortification under exactly the human rule: any destination
+  /// reachable through its own connected territories. Returns the
+  /// move (with its owned path) so the UI can animate the route,
+  /// instead of troops silently teleporting across the map.
+  FortifyResult? aiFortify() {
     if (phase == GamePhase.attack) finishAttacking();
     if (phase == GamePhase.fortify && difficulty != Difficulty.easy) {
       // Move spare troops from interior territories to the weakest border.
@@ -642,16 +677,22 @@ class GameEngine {
       }
       if (bestFrom != null && bestTo != null) {
         fortify(bestFrom, bestTo, territories[bestFrom]!.troops - 1);
+        return lastFortifyResult;
       }
     }
+    return null;
+  }
+
+  void aiFortifyAndEnd() {
+    aiFortify();
     endTurn();
   }
 
   // --- Persistence ---------------------------------------------------------
 
   Map<String, dynamic> toJson() => {
-    'version': 4,
-    'mapVersion': 4,
+    'version': 5,
+    'mapVersion': 5,
     'players': players.map((p) => p.toJson()).toList(),
     'territories': {
       for (final e in territories.entries) e.key: e.value.toJson(),
@@ -680,7 +721,7 @@ class GameEngine {
     final savedTerritories = (json['territories'] as Map<String, dynamic>).keys
         .toSet();
     final currentIds = territoryDefs.map((d) => d.id).toSet();
-    if (json['mapVersion'] != 4 ||
+    if (json['mapVersion'] != 5 ||
         savedTerritories.length != currentIds.length ||
         !savedTerritories.containsAll(currentIds)) {
       throw const FormatException('Incompatible saved game (old map)');
