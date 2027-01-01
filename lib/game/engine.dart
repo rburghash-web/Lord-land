@@ -67,8 +67,8 @@ class AttackResult {
   const AttackResult({
     required this.fromId,
     required this.toId,
-    required this.attackerDice,
-    required this.defenderDice,
+    required this.attackingTroops,
+    required this.defendingTroops,
     required this.attackerLosses,
     required this.defenderLosses,
     required this.captured,
@@ -76,11 +76,17 @@ class AttackResult {
 
   final String fromId;
   final String toId;
-  final List<int> attackerDice;
-  final List<int> defenderDice;
+
+  /// Troops sent into the attack (half or all of the source, leaving at
+  /// least one behind) and troops that were defending the target.
+  final int attackingTroops;
+  final int defendingTroops;
   final int attackerLosses;
   final int defenderLosses;
   final bool captured;
+
+  /// Troops left standing in the captured territory (0 if not captured).
+  int get remainingTroops => captured ? attackingTroops - defendingTroops : 0;
 }
 
 /// Pure game logic for Lord-land. No Flutter imports, so it is unit-testable.
@@ -166,21 +172,21 @@ class GameEngine {
     }
 
     const startingTroops = {
-      2: 32,
-      3: 28,
-      4: 25,
-      5: 22,
-      6: 20,
-      7: 18,
-      8: 16,
-      9: 15,
-      10: 14,
+      2: 60,
+      3: 48,
+      4: 40,
+      5: 34,
+      6: 30,
+      7: 27,
+      8: 24,
+      9: 22,
+      10: 20,
     };
     for (final player in players) {
       final owned = ids
           .where((id) => territories[id]!.ownerId == player.id)
           .toList();
-      var extra = (startingTroops[players.length] ?? 14) - owned.length;
+      var extra = (startingTroops[players.length] ?? 20) - owned.length;
       while (extra > 0) {
         territories[owned[rng.nextInt(owned.length)]]!.troops++;
         extra--;
@@ -193,15 +199,14 @@ class GameEngine {
       difficulty: difficulty,
       random: rng,
     );
-    engine._addLog('بدأت اللعبة على خريطة السعودية. دورك أولًا!');
+    engine._addLog('بدأت اللعبة على جزر السعودية. دورك أولًا!');
     engine._beginTurn();
     return engine;
   }
 
   Player get currentPlayer => players[currentPlayerIndex];
   bool get isHumanTurn => currentPlayer.isHuman && phase != GamePhase.finished;
-  bool get hasPendingCapture =>
-      pendingBonusTerritoryId != null || pendingMoveToId != null;
+  bool get hasPendingCapture => pendingBonusTerritoryId != null;
 
   TerritoryDef defOf(String id) => territoryDefs.firstWhere((d) => d.id == id);
 
@@ -288,67 +293,68 @@ class GameEngine {
         TerritoryGeometry.instance.areAdjacent(fromId, toId);
   }
 
-  int maxAttackDice(String fromId) =>
-      math.min(3, territories[fromId]!.troops - 1);
+  /// Most troops that can be sent from [fromId]: all of them except the
+  /// one that must stay behind.
+  int fullAttackCount(String fromId) => territories[fromId]!.troops - 1;
 
-  AttackResult? attack(String fromId, String toId, int diceCount) {
+  /// Half of the troops in [fromId] (at least 1, never the last one).
+  int halfAttackCount(String fromId) {
+    final troops = territories[fromId]!.troops;
+    return (troops ~/ 2).clamp(1, math.max(1, troops - 1));
+  }
+
+  /// Deterministic combat, no dice: the higher number wins outright.
+  ///
+  /// The attacker sends [troopCount] troops (half or all of the source,
+  /// leaving at least one behind). If they outnumber the defenders the
+  /// territory is captured and the difference stays in it. Otherwise the
+  /// attack fails: the attackers are lost and the defenders are reduced
+  /// by the same number — except that a tie leaves the defender standing
+  /// with 1 troop, so a territory is never left empty without capture.
+  AttackResult? attack(String fromId, String toId, int troopCount) {
     if (!canAttack(fromId, toId)) return null;
     final from = territories[fromId]!;
     final to = territories[toId]!;
-    final attackerCount = math.min(diceCount, maxAttackDice(fromId));
-    if (attackerCount < 1) return null;
-    final defenderCount = math.min(2, to.troops);
+    final sent = troopCount.clamp(1, fullAttackCount(fromId));
+    final defenders = to.troops;
+    final captured = sent > defenders;
 
-    final attackerDice = List<int>.generate(
-      attackerCount,
-      (_) => _random.nextInt(6) + 1,
-    )..sort((a, b) => b.compareTo(a));
-    final defenderDice = List<int>.generate(
-      defenderCount,
-      (_) => _random.nextInt(6) + 1,
-    )..sort((a, b) => b.compareTo(a));
-
-    var attackerLosses = 0;
-    var defenderLosses = 0;
-    for (var i = 0; i < math.min(attackerCount, defenderCount); i++) {
-      if (attackerDice[i] > defenderDice[i]) {
-        defenderLosses++;
-      } else {
-        attackerLosses++; // Ties go to the defender.
-      }
-    }
-    from.troops -= attackerLosses;
-    to.troops -= defenderLosses;
-
-    final captured = to.troops <= 0;
+    from.troops -= sent;
+    final int attackerLosses;
+    final int defenderLosses;
     if (captured) {
+      attackerLosses = defenders;
+      defenderLosses = defenders;
       final previousOwner = to.ownerId;
       to.ownerId = currentPlayer.id;
-      to.troops = 0; // Filled by bonus troops and/or the move-in.
+      to.troops = sent - defenders;
       pendingBonusTerritoryId = toId;
-      pendingMoveFromId = fromId;
-      pendingMoveToId = toId;
-      pendingMoveMin = math.min(attackerCount, from.troops - 1).clamp(1, 99);
+      pendingMoveFromId = null;
+      pendingMoveToId = null;
       if (currentPlayer.isHuman) humanCaptures++;
       _addLog(
-        '${currentPlayer.name} احتل ${defOf(toId).nameAr} '
-        '(مكافأة +${defOf(toId).captureBonus})!',
+        '${currentPlayer.name} هاجم ${defOf(toId).nameAr} بـ$sent ضد '
+        '$defenders واحتلها (مكافأة +${defOf(toId).captureBonus})!',
       );
       if (!isAlive(previousOwner)) {
         _addLog('خرج ${players[previousOwner].name} من اللعبة.');
         if (players[previousOwner].isHuman) humanEliminated = true;
       }
     } else {
+      attackerLosses = sent;
+      // A tie (sent == defenders) still leaves 1 defender standing.
+      defenderLosses = math.min(sent, defenders - 1);
+      to.troops = defenders - defenderLosses;
       _addLog(
         '${currentPlayer.name} هاجم ${defOf(toId).nameAr} من '
-        '${defOf(fromId).nameAr}: خسر $attackerLosses مقابل $defenderLosses.',
+        '${defOf(fromId).nameAr} بـ$sent ضد $defenders وصُدّ الهجوم.',
       );
     }
     return AttackResult(
       fromId: fromId,
       toId: toId,
-      attackerDice: attackerDice,
-      defenderDice: defenderDice,
+      attackingTroops: sent,
+      defendingTroops: defenders,
       attackerLosses: attackerLosses,
       defenderLosses: defenderLosses,
       captured: captured,
@@ -376,26 +382,6 @@ class GameEngine {
       );
     }
     pendingBonusTerritoryId = null;
-    return true;
-  }
-
-  int get pendingMoveMax {
-    final fromId = pendingMoveFromId;
-    if (fromId == null) return 0;
-    return territories[fromId]!.troops - 1;
-  }
-
-  bool moveAfterCapture(int count) {
-    final fromId = pendingMoveFromId;
-    final toId = pendingMoveToId;
-    if (fromId == null || toId == null || pendingBonusTerritoryId != null) {
-      return false;
-    }
-    if (count < pendingMoveMin || count > pendingMoveMax) return false;
-    territories[fromId]!.troops -= count;
-    territories[toId]!.troops += count;
-    pendingMoveFromId = null;
-    pendingMoveToId = null;
     _checkGameEnd();
     return true;
   }
@@ -525,18 +511,21 @@ class GameEngine {
     }
   }
 
-  /// Performs one AI attack (including bonus choice and move-in).
-  /// Returns false when the AI decides to stop attacking.
-  bool aiAttackOnce(int attacksSoFar) {
+  /// Performs one AI attack (including the bonus choice).
+  /// Returns the attack result for animation, or null when the AI
+  /// decides to stop attacking. Combat is deterministic, so the AI only
+  /// attacks when it can actually win, with a safety margin by difficulty.
+  AttackResult? aiAttackOnce(int attacksSoFar) {
     final maxAttacks = switch (difficulty) {
       Difficulty.easy => 3,
       Difficulty.medium => 8,
       Difficulty.hard => 14,
     };
-    if (attacksSoFar >= maxAttacks) return false;
+    if (attacksSoFar >= maxAttacks) return null;
 
     String? bestFrom;
     String? bestTo;
+    var bestSend = 0;
     var bestScore = -999.0;
     for (final fromId in territoriesOf(currentPlayer.id)) {
       final from = territories[fromId]!;
@@ -544,34 +533,44 @@ class GameEngine {
       for (final toId in TerritoryGeometry.instance.adjacency[fromId]!) {
         final to = territories[toId]!;
         if (to.ownerId == currentPlayer.id) continue;
-        final advantage = from.troops - to.troops;
-        final threshold = switch (difficulty) {
+        // Prefer winning with half the troops; fall back to all of them.
+        final half = halfAttackCount(fromId);
+        final full = fullAttackCount(fromId);
+        final int send;
+        if (half > to.troops) {
+          send = half;
+        } else if (full > to.troops) {
+          send = full;
+        } else {
+          continue; // Cannot win this fight; do not throw troops away.
+        }
+        final remaining = send - to.troops;
+        final margin = switch (difficulty) {
           Difficulty.easy => 2,
           Difficulty.medium => 1,
           Difficulty.hard => 0,
         };
-        if (advantage < threshold &&
-            !(difficulty == Difficulty.hard &&
-                defOf(toId).captureBonus >= 6 &&
-                advantage >= -1)) {
+        if (remaining <= margin &&
+            !(difficulty == Difficulty.hard && defOf(toId).captureBonus >= 6)) {
           continue;
         }
         var score =
-            advantage * 2.0 +
-            defOf(toId).captureBonus * 1.2 -
-            to.troops * 0.5 +
-            _random.nextDouble() * (difficulty == Difficulty.easy ? 6 : 2);
+            defOf(toId).captureBonus * 2.0 +
+            remaining * 1.0 -
+            (send == full ? 2.0 : 0.0) +
+            _random.nextDouble() * (difficulty == Difficulty.easy ? 8 : 2);
         if (score > bestScore) {
           bestScore = score;
           bestFrom = fromId;
           bestTo = toId;
+          bestSend = send;
         }
       }
     }
-    if (bestFrom == null || bestTo == null) return false;
+    if (bestFrom == null || bestTo == null) return null;
 
-    final result = attack(bestFrom, bestTo, maxAttackDice(bestFrom));
-    if (result == null) return false;
+    final result = attack(bestFrom, bestTo, bestSend);
+    if (result == null) return null;
     if (result.captured) {
       final bonus = defOf(bestTo).captureBonus;
       // Take cards for big bonuses when the new territory is not in
@@ -582,12 +581,8 @@ class GameEngine {
       final takeCards =
           bonus >= 6 && enemyAround <= 6 && difficulty != Difficulty.easy;
       chooseCaptureBonus(takeCards ? BonusChoice.cards : BonusChoice.troops);
-      final move = math
-          .max(pendingMoveMin, (pendingMoveMax * 2) ~/ 3)
-          .clamp(pendingMoveMin, math.max(pendingMoveMin, pendingMoveMax));
-      moveAfterCapture(move.toInt());
     }
-    return phase != GamePhase.finished;
+    return result;
   }
 
   void aiFortifyAndEnd() {
@@ -622,6 +617,8 @@ class GameEngine {
   // --- Persistence ---------------------------------------------------------
 
   Map<String, dynamic> toJson() => {
+    'version': 2,
+    'mapVersion': 2,
     'players': players.map((p) => p.toJson()).toList(),
     'territories': {
       for (final e in territories.entries) e.key: e.value.toJson(),
@@ -645,6 +642,16 @@ class GameEngine {
     Map<String, dynamic> json, {
     math.Random? random,
   }) {
+    // Reject saves from the v1 map (different territories/rules) so the
+    // caller starts fresh instead of resuming a broken game.
+    final savedTerritories = (json['territories'] as Map<String, dynamic>).keys
+        .toSet();
+    final currentIds = territoryDefs.map((d) => d.id).toSet();
+    if (json['mapVersion'] != 2 ||
+        savedTerritories.length != currentIds.length ||
+        !savedTerritories.containsAll(currentIds)) {
+      throw const FormatException('Incompatible saved game (old map)');
+    }
     final engine = GameEngine._(
       players: (json['players'] as List)
           .map((p) => Player.fromJson(p as Map<String, dynamic>))
@@ -661,8 +668,8 @@ class GameEngine {
     engine.phase = GamePhase.values.byName(json['phase'] as String);
     engine.reinforcementsRemaining = json['reinforcementsRemaining'] as int;
     engine.pendingBonusTerritoryId = json['pendingBonusTerritoryId'] as String?;
-    engine.pendingMoveFromId = json['pendingMoveFromId'] as String?;
-    engine.pendingMoveToId = json['pendingMoveToId'] as String?;
+    engine.pendingMoveFromId = null;
+    engine.pendingMoveToId = null;
     engine.pendingMoveMin = json['pendingMoveMin'] as int? ?? 1;
     engine.winnerId = json['winnerId'] as int?;
     engine.humanEliminated = json['humanEliminated'] as bool? ?? false;

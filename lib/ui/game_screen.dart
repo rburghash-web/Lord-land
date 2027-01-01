@@ -22,7 +22,8 @@ class GameScreen extends StatefulWidget {
   State<GameScreen> createState() => _GameScreenState();
 }
 
-class _GameScreenState extends State<GameScreen> {
+class _GameScreenState extends State<GameScreen>
+    with SingleTickerProviderStateMixin {
   GameEngine get engine => widget.engine;
 
   String? _selectedId;
@@ -31,10 +32,22 @@ class _GameScreenState extends State<GameScreen> {
   bool _vibration = true;
   int _aiSpeed = 1;
 
+  // Attack animation state: a curved arrow flies from the attacking
+  // island to the target with soldier dots, then a pulse on arrival.
+  late final AnimationController _attackController;
+  String? _animFromId;
+  String? _animToId;
+  bool _animCaptured = false;
+  String? _animLabel;
+
   @override
   void initState() {
     super.initState();
     _statsRecorded = widget.statsRecorded;
+    _attackController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 950),
+    );
     GameStorage.loadSettings().then((settings) {
       if (!mounted) return;
       setState(() {
@@ -45,28 +58,34 @@ class _GameScreenState extends State<GameScreen> {
     });
     _save();
     // If the app was closed right after a capture, resume the pending
-    // bonus/move dialogs so the game can never get stuck.
+    // bonus dialog so the game can never get stuck.
     if (engine.hasPendingCapture && engine.currentPlayer.isHuman) {
       WidgetsBinding.instance.addPostFrameCallback((_) async {
         if (!mounted) return;
-        final toId = engine.pendingMoveToId;
-        final fromId = engine.pendingMoveFromId;
-        if (engine.pendingBonusTerritoryId != null && toId != null) {
-          await _showBonusDialog(toId);
-        }
-        if (mounted && fromId != null && toId != null) {
-          await _showMoveInDialog(fromId, toId);
-        }
+        final toId = engine.pendingBonusTerritoryId;
+        if (toId != null) await _showBonusDialog(toId);
         _refresh();
         if (engine.phase == GamePhase.finished) await _onGameFinished();
       });
     }
   }
 
+  @override
+  void dispose() {
+    _attackController.dispose();
+    super.dispose();
+  }
+
   Duration get _aiDelay => switch (_aiSpeed) {
+    0 => const Duration(milliseconds: 900),
+    2 => const Duration(milliseconds: 220),
+    _ => const Duration(milliseconds: 450),
+  };
+
+  Duration get _aiAnimDuration => switch (_aiSpeed) {
     0 => const Duration(milliseconds: 1100),
-    2 => const Duration(milliseconds: 280),
-    _ => const Duration(milliseconds: 600),
+    2 => const Duration(milliseconds: 450),
+    _ => const Duration(milliseconds: 750),
   };
 
   Future<void> _save() =>
@@ -75,6 +94,32 @@ class _GameScreenState extends State<GameScreen> {
   void _refresh() {
     if (mounted) setState(() {});
     _save();
+  }
+
+  /// Plays the attack arrow animation from [fromId] to [toId].
+  Future<void> _playAttackAnimation({
+    required String fromId,
+    required String toId,
+    required bool captured,
+    required String label,
+    Duration? duration,
+  }) async {
+    if (!mounted) return;
+    setState(() {
+      _animFromId = fromId;
+      _animToId = toId;
+      _animCaptured = captured;
+      _animLabel = label;
+    });
+    _attackController.duration = duration ?? const Duration(milliseconds: 950);
+    await _attackController.forward(from: 0);
+    await Future<void>.delayed(const Duration(milliseconds: 260));
+    if (!mounted) return;
+    setState(() {
+      _animFromId = null;
+      _animToId = null;
+      _animLabel = null;
+    });
   }
 
   // --- AI loop ---------------------------------------------------------------
@@ -96,10 +141,23 @@ class _GameScreenState extends State<GameScreen> {
       _refresh();
       await Future<void>.delayed(_aiDelay);
       var attacks = 0;
-      while (mounted && engine.aiAttackOnce(attacks)) {
+      while (mounted) {
+        final result = engine.aiAttackOnce(attacks);
+        if (result == null) break;
         attacks++;
         _refresh();
-        await Future<void>.delayed(_aiDelay);
+        await _playAttackAnimation(
+          fromId: result.fromId,
+          toId: result.toId,
+          captured: result.captured,
+          label:
+              '${engine.defOf(result.fromId).nameAr} ⚔️ '
+              '${engine.defOf(result.toId).nameAr} '
+              '(${result.attackingTroops} ضد ${result.defendingTroops})',
+          duration: _aiAnimDuration,
+        );
+        if (!mounted) break;
+        await Future<void>.delayed(_aiDelay ~/ 2);
       }
       if (!mounted) break;
       if (engine.phase != GamePhase.finished) {
@@ -134,7 +192,7 @@ class _GameScreenState extends State<GameScreen> {
           title: Text(won ? '🏆 فزت!' : 'انتهت اللعبة'),
           content: Text(
             won
-                ? 'سيطرت على السعودية كلها في ${engine.turnNumber} جولة، '
+                ? 'سيطرت على جزر السعودية كلها في ${engine.turnNumber} جولة، '
                       'واحتللت ${engine.humanCaptures} إقليمًا.'
                 : engine.humanEliminated
                 ? 'خسرت كل أقاليمك بعد ${engine.turnNumber} جولة. '
@@ -159,6 +217,7 @@ class _GameScreenState extends State<GameScreen> {
 
   void _onTerritoryTap(String territoryId) {
     if (!engine.isHumanTurn || engine.hasPendingCapture) return;
+    if (_animFromId != null) return;
     if (_vibration) HapticFeedback.selectionClick();
     final state = engine.territories[territoryId]!;
     final isOwn = state.ownerId == 0;
@@ -194,84 +253,105 @@ class _GameScreenState extends State<GameScreen> {
   }
 
   Future<void> _showAttackDialog(String fromId, String toId) async {
-    var dice = engine.maxAttackDice(fromId);
+    final half = engine.halfAttackCount(fromId);
+    final full = engine.fullAttackCount(fromId);
+    final defenders = engine.territories[toId]!.troops;
+    var send = full;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => StatefulBuilder(
-        builder: (context, setDialogState) => AlertDialog(
-          title: Text(
-            'هجوم: ${engine.defOf(fromId).nameAr} ← ${engine.defOf(toId).nameAr}',
-          ),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                'قواتك: ${engine.territories[fromId]!.troops} • '
-                'قوات العدو: ${engine.territories[toId]!.troops}',
-              ),
-              Text(
-                'مكافأة احتلال ${engine.defOf(toId).nameAr}: '
-                '+${engine.defOf(toId).captureBonus}',
-                style: const TextStyle(color: kGold),
-              ),
-              const SizedBox(height: 16),
-              const Text('كم نرد تهاجم به؟'),
-              const SizedBox(height: 8),
-              SegmentedButton<int>(
-                segments: [
-                  for (var i = 1; i <= engine.maxAttackDice(fromId); i++)
-                    ButtonSegment(value: i, label: Text('$i')),
+        builder: (context, setDialogState) {
+          final willCapture = send > defenders;
+          return AlertDialog(
+            title: Text(
+              'هجوم: ${engine.defOf(fromId).nameAr} ← '
+              '${engine.defOf(toId).nameAr}',
+            ),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'جنودك في ${engine.defOf(fromId).nameAr}: '
+                  '${engine.territories[fromId]!.troops} • '
+                  'المدافعون: $defenders',
+                ),
+                Text(
+                  'مكافأة احتلال ${engine.defOf(toId).nameAr}: '
+                  '+${engine.defOf(toId).captureBonus}',
+                  style: const TextStyle(color: kGold),
+                ),
+                const SizedBox(height: 16),
+                const Text('بكم جندي تهاجم؟ الأعلى عددًا يفوز مباشرة.'),
+                const SizedBox(height: 8),
+                SegmentedButton<int>(
+                  segments: [
+                    ButtonSegment(value: half, label: Text('النصف ($half)')),
+                    ButtonSegment(value: full, label: Text('الكامل ($full)')),
+                  ],
+                  selected: {send == half && half != full ? half : full},
+                  onSelectionChanged: (s) =>
+                      setDialogState(() => send = s.first),
+                ),
+                if (full > 2) ...[
+                  Slider(
+                    value: send.toDouble(),
+                    min: 1,
+                    max: full.toDouble(),
+                    divisions: full - 1,
+                    label: '$send',
+                    onChanged: (v) => setDialogState(() => send = v.round()),
+                  ),
                 ],
-                selected: {dice},
-                onSelectionChanged: (s) => setDialogState(() => dice = s.first),
+                Text(
+                  willCapture
+                      ? '✅ $send ضد $defenders: ستحتل الإقليم ويبقى فيه '
+                            '${send - defenders} جنود.'
+                      : '🛡️ $send ضد $defenders: سيُصدّ الهجوم وتخسر '
+                            'المهاجمين.',
+                  style: TextStyle(
+                    color: willCapture
+                        ? Colors.greenAccent
+                        : Colors.orangeAccent,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ],
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(context).pop(false),
+                child: const Text('إلغاء'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.of(context).pop(true),
+                child: const Text('هاجم ⚔️'),
               ),
             ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(context).pop(false),
-              child: const Text('إلغاء'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.of(context).pop(true),
-              child: const Text('هاجم ⚔️'),
-            ),
-          ],
-        ),
+          );
+        },
       ),
     );
     if (confirmed != true || !mounted) return;
 
-    final result = engine.attack(fromId, toId, dice);
-    if (result == null) return;
+    // Animate the attack arrow first, then apply the deterministic result.
+    final willCapture = send > defenders;
     if (_vibration) HapticFeedback.mediumImpact();
-    _refresh();
-
-    if (!mounted) return;
-    await showDialog<void>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: Text(result.captured ? '🎉 احتللت الإقليم!' : 'نتيجة الهجوم'),
-        content: Text(
-          'نردك: ${result.attackerDice.join('، ')}\n'
-          'نرد العدو: ${result.defenderDice.join('، ')}\n'
-          'خسائرك: ${result.attackerLosses} • خسائر العدو: ${result.defenderLosses}',
-        ),
-        actions: [
-          FilledButton(
-            onPressed: () => Navigator.of(context).pop(),
-            child: const Text('حسنًا'),
-          ),
-        ],
-      ),
+    await _playAttackAnimation(
+      fromId: fromId,
+      toId: toId,
+      captured: willCapture,
+      label:
+          '${engine.defOf(fromId).nameAr} ⚔️ ${engine.defOf(toId).nameAr} '
+          '($send ضد $defenders)',
     );
     if (!mounted) return;
 
+    final result = engine.attack(fromId, toId, send);
+    if (result == null) return;
+    _refresh();
     if (result.captured) {
       await _showBonusDialog(toId);
-      if (!mounted) return;
-      await _showMoveInDialog(fromId, toId);
       _selectedId = toId;
     }
     _refresh();
@@ -285,8 +365,10 @@ class _GameScreenState extends State<GameScreen> {
       context: context,
       barrierDismissible: false,
       builder: (context) => AlertDialog(
-        title: Text('مكافأة احتلال ${engine.defOf(territoryId).nameAr}'),
-        content: Text('اختر مكافأتك (تُمنح كل مرة تحتل فيها هذا الإقليم):'),
+        title: Text('🎉 احتللت ${engine.defOf(territoryId).nameAr}!'),
+        content: const Text(
+          'اختر مكافأة الاحتلال (تُمنح كل مرة تحتل فيها هذا الإقليم):',
+        ),
         actions: [
           OutlinedButton(
             onPressed: () => Navigator.of(context).pop(BonusChoice.cards),
@@ -303,46 +385,6 @@ class _GameScreenState extends State<GameScreen> {
     _refresh();
   }
 
-  Future<void> _showMoveInDialog(String fromId, String toId) async {
-    final min = engine.pendingMoveMin;
-    final max = engine.pendingMoveMax;
-    var count = math.min(max, math.max(min, (max * 2) ~/ 3));
-    if (max <= min) {
-      engine.moveAfterCapture(min.clamp(1, math.max(1, max)));
-      return;
-    }
-    await showDialog<void>(
-      context: context,
-      barrierDismissible: false,
-      builder: (context) => StatefulBuilder(
-        builder: (context, setDialogState) => AlertDialog(
-          title: Text('نقل القوات إلى ${engine.defOf(toId).nameAr}'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text('انقل $count جنديًا (من $min إلى $max)'),
-              Slider(
-                value: count.toDouble(),
-                min: min.toDouble(),
-                max: max.toDouble(),
-                divisions: max - min,
-                label: '$count',
-                onChanged: (v) => setDialogState(() => count = v.round()),
-              ),
-            ],
-          ),
-          actions: [
-            FilledButton(
-              onPressed: () => Navigator.of(context).pop(),
-              child: const Text('انقل'),
-            ),
-          ],
-        ),
-      ),
-    );
-    engine.moveAfterCapture(count);
-  }
-
   Future<void> _showFortifyDialog(String fromId, String toId) async {
     final max = engine.territories[fromId]!.troops - 1;
     var count = max;
@@ -351,7 +393,8 @@ class _GameScreenState extends State<GameScreen> {
       builder: (context) => StatefulBuilder(
         builder: (context, setDialogState) => AlertDialog(
           title: Text(
-            'نقل: ${engine.defOf(fromId).nameAr} ← ${engine.defOf(toId).nameAr}',
+            'نقل: ${engine.defOf(fromId).nameAr} ← '
+            '${engine.defOf(toId).nameAr}',
           ),
           content: Column(
             mainAxisSize: MainAxisSize.min,
@@ -396,12 +439,11 @@ class _GameScreenState extends State<GameScreen> {
     }
     return switch (engine.phase) {
       GamePhase.reinforce =>
-        'مرحلة التعزيز: عندك ${engine.reinforcementsRemaining} جنود — اختر إقليمًا لك وضعهم فيه'
+        'عندك ${engine.reinforcementsRemaining} جنود تعزيز — اختر جزيرة لك وضعهم فيها'
             '${engine.players[0].cards > 0 ? ' • بطاقاتك: ${engine.players[0].cards} 🎴' : ''}',
       GamePhase.attack =>
-        'مرحلة الهجوم: اختر إقليمًا لك فيه جنديان فأكثر، ثم إقليم عدو مجاور',
-      GamePhase.fortify =>
-        'مرحلة التحصين: انقل قوات بين أقاليمك المتصلة، أو أنهِ دورك',
+        'اختر جزيرة لك فيها جنديان فأكثر، ثم جزيرة عدو مرتبطة بها',
+      GamePhase.fortify => 'انقل قوات بين جزرك المتصلة، أو أنهِ دورك',
       GamePhase.finished => 'انتهت اللعبة',
     };
   }
@@ -440,24 +482,32 @@ class _GameScreenState extends State<GameScreen> {
         child: Column(
           children: [
             _PlayerStrip(engine: engine),
+            _PhaseChips(phase: engine.phase),
             Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
               child: Text(
-                _phaseInstruction,
+                _animLabel ?? _phaseInstruction,
                 textAlign: TextAlign.center,
-                style: const TextStyle(
-                  color: kSand,
+                style: TextStyle(
+                  color: _animLabel != null ? kGold : kSand,
                   fontSize: 15,
-                  fontWeight: FontWeight.w600,
+                  fontWeight: FontWeight.w700,
                 ),
               ),
             ),
             Expanded(
-              child: _MapView(
-                engine: engine,
-                selectedId: _selectedId,
-                highlighted: _highlightedTargets,
-                onTapTerritory: _onTerritoryTap,
+              child: AnimatedBuilder(
+                animation: _attackController,
+                builder: (context, _) => _MapView(
+                  engine: engine,
+                  selectedId: _selectedId,
+                  highlighted: _highlightedTargets,
+                  animFromId: _animFromId,
+                  animToId: _animToId,
+                  animProgress: _attackController.value,
+                  animCaptured: _animCaptured,
+                  onTapTerritory: _onTerritoryTap,
+                ),
               ),
             ),
             _BottomPanel(
@@ -495,6 +545,49 @@ class _GameScreenState extends State<GameScreen> {
   }
 }
 
+class _PhaseChips extends StatelessWidget {
+  const _PhaseChips({required this.phase});
+  final GamePhase phase;
+
+  @override
+  Widget build(BuildContext context) {
+    const phases = [
+      (GamePhase.reinforce, '١ التعزيز'),
+      (GamePhase.attack, '٢ الهجوم ⚔️'),
+      (GamePhase.fortify, '٣ التحصين'),
+    ];
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          for (final (value, label) in phases) ...[
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+              decoration: BoxDecoration(
+                color: phase == value ? kGold : kNavyLight,
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(
+                  color: phase == value ? kGold : Colors.white24,
+                ),
+              ),
+              child: Text(
+                label,
+                style: TextStyle(
+                  color: phase == value ? const Color(0xFF1A1405) : kSand,
+                  fontWeight: FontWeight.bold,
+                  fontSize: 13,
+                ),
+              ),
+            ),
+            const SizedBox(width: 6),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
 class _PlayerStrip extends StatelessWidget {
   const _PlayerStrip({required this.engine});
   final GameEngine engine;
@@ -518,13 +611,16 @@ class _PlayerStrip extends StatelessWidget {
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
             decoration: BoxDecoration(
               color: playerColors[player.colorIndex].withValues(
-                alpha: count == 0 ? 0.25 : 0.9,
+                alpha: count == 0 ? 0.25 : 0.92,
               ),
               borderRadius: BorderRadius.circular(20),
               border: Border.all(
                 color: isCurrent ? kGold : Colors.transparent,
                 width: 2.5,
               ),
+              boxShadow: isCurrent
+                  ? const [BoxShadow(color: Color(0x66C9A227), blurRadius: 8)]
+                  : null,
             ),
             child: Row(
               mainAxisSize: MainAxisSize.min,
@@ -577,10 +673,14 @@ class _BottomPanel extends StatelessWidget {
     final selected = selectedId;
     final humanTurn = engine.isHumanTurn;
     return Container(
-      padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
       decoration: const BoxDecoration(
-        color: kNavyLight,
-        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+        gradient: LinearGradient(
+          colors: [Color(0xFF1B3355), kNavyLight],
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+        ),
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
       child: Column(
         mainAxisSize: MainAxisSize.min,
@@ -593,9 +693,13 @@ class _BottomPanel extends StatelessWidget {
               'الجنود: ${engine.territories[selected]!.troops} • '
               'مكافأة الاحتلال: +${engine.defOf(selected).captureBonus}',
               textAlign: TextAlign.center,
-              style: const TextStyle(color: kSand, fontSize: 14),
+              style: const TextStyle(
+                color: kSand,
+                fontSize: 14,
+                fontWeight: FontWeight.w600,
+              ),
             ),
-            const SizedBox(height: 8),
+            const SizedBox(height: 6),
           ],
           if (engine.log.isNotEmpty)
             Text(
@@ -678,18 +782,26 @@ class _BottomPanel extends StatelessWidget {
   }
 }
 
-/// Interactive schematic map of Saudi Arabia with pinch zoom and pan.
+/// Interactive island map with pinch zoom and pan.
 class _MapView extends StatefulWidget {
   const _MapView({
     required this.engine,
     required this.selectedId,
     required this.highlighted,
+    required this.animFromId,
+    required this.animToId,
+    required this.animProgress,
+    required this.animCaptured,
     required this.onTapTerritory,
   });
 
   final GameEngine engine;
   final String? selectedId;
   final Set<String> highlighted;
+  final String? animFromId;
+  final String? animToId;
+  final double animProgress;
+  final bool animCaptured;
   final void Function(String territoryId) onTapTerritory;
 
   @override
@@ -703,8 +815,8 @@ class _MapViewState extends State<_MapView> {
   Offset _startPan = Offset.zero;
   Offset _startFocal = Offset.zero;
 
-  static const double _mapWidth = 104;
-  static const double _mapHeight = 94;
+  static const double _mapWidth = 124;
+  static const double _mapHeight = 116;
 
   @override
   Widget build(BuildContext context) {
@@ -751,6 +863,10 @@ class _MapViewState extends State<_MapView> {
                   engine: widget.engine,
                   selectedId: widget.selectedId,
                   highlighted: widget.highlighted,
+                  animFromId: widget.animFromId,
+                  animToId: widget.animToId,
+                  animProgress: widget.animProgress,
+                  animCaptured: widget.animCaptured,
                   scale: scale,
                   origin: origin,
                 ),
@@ -793,6 +909,10 @@ class _MapPainter extends CustomPainter {
     required this.engine,
     required this.selectedId,
     required this.highlighted,
+    required this.animFromId,
+    required this.animToId,
+    required this.animProgress,
+    required this.animCaptured,
     required this.scale,
     required this.origin,
   });
@@ -800,16 +920,20 @@ class _MapPainter extends CustomPainter {
   final GameEngine engine;
   final String? selectedId;
   final Set<String> highlighted;
+  final String? animFromId;
+  final String? animToId;
+  final double animProgress;
+  final bool animCaptured;
   final double scale;
   final Offset origin;
 
   Offset _toScreen(MapPoint p) =>
       Offset(origin.dx + p.x * scale, origin.dy + p.y * scale);
 
-  Path _pathOf(List<MapPoint> polygon) {
+  Path _pathOf(List<MapPoint> polygon, {Offset shift = Offset.zero}) {
     final path = Path();
     for (var i = 0; i < polygon.length; i++) {
-      final point = _toScreen(polygon[i]);
+      final point = _toScreen(polygon[i]) + shift;
       if (i == 0) {
         path.moveTo(point.dx, point.dy);
       } else {
@@ -823,56 +947,119 @@ class _MapPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     final geometry = TerritoryGeometry.instance;
 
-    // Sea / backdrop.
-    canvas.drawRect(
-      Offset.zero & size,
-      Paint()..color = const Color(0xFF0A2438),
-    );
+    // Ocean backdrop with a deep-to-shallow gradient.
+    final ocean = Paint()
+      ..shader = const LinearGradient(
+        colors: [Color(0xFF0B2E4F), Color(0xFF0E4A6E), Color(0xFF0A2A44)],
+        begin: Alignment.topCenter,
+        end: Alignment.bottomCenter,
+      ).createShader(Offset.zero & size);
+    canvas.drawRect(Offset.zero & size, ocean);
+    _paintWaves(canvas, size);
 
-    // Territory fills.
+    // Faint archipelago names behind the islands.
+    for (final group in islandGroups) {
+      final members = territoryDefs.where((d) => d.groupId == group.id);
+      var cx = 0.0, cy = 0.0;
+      for (final def in members) {
+        cx += def.x;
+        cy += def.y;
+      }
+      final center = _toScreen(
+        MapPoint(cx / members.length, cy / members.length),
+      );
+      final painter = TextPainter(
+        text: TextSpan(
+          text: group.nameAr,
+          style: TextStyle(
+            color: Colors.white.withValues(alpha: 0.13),
+            fontSize: math.max(11, 3.4 * scale),
+            fontWeight: FontWeight.w900,
+          ),
+        ),
+        textDirection: TextDirection.rtl,
+      )..layout();
+      painter.paint(
+        canvas,
+        center - Offset(painter.width / 2, painter.height / 2),
+      );
+    }
+
+    // Connections: land bridges faint, sea routes dashed cyan.
+    for (final (a, b) in landEdges) {
+      canvas.drawLine(
+        _toScreen(geometry.labelAnchors[a]!),
+        _toScreen(geometry.labelAnchors[b]!),
+        Paint()
+          ..color = Colors.white.withValues(alpha: 0.16)
+          ..strokeWidth = math.max(1, 0.35 * scale),
+      );
+    }
+    for (final (a, b) in seaRoutes) {
+      _drawDashedCurve(
+        canvas,
+        _toScreen(geometry.labelAnchors[a]!),
+        _toScreen(geometry.labelAnchors[b]!),
+        Paint()
+          ..color = const Color(0xFF6FE3FF).withValues(alpha: 0.55)
+          ..strokeWidth = math.max(1.2, 0.45 * scale)
+          ..strokeCap = StrokeCap.round,
+      );
+    }
+
+    // Islands: shadow, sandy rim, player-coloured land, soft highlight.
     for (final def in territoryDefs) {
       final owner = engine.players[engine.territories[def.id]!.ownerId];
-      final path = _pathOf(geometry.polygons[def.id]!);
+      final polygon = geometry.polygons[def.id]!;
+      final path = _pathOf(polygon);
+      canvas.drawPath(
+        _pathOf(polygon, shift: Offset(0, 0.7 * scale)),
+        Paint()..color = Colors.black.withValues(alpha: 0.35),
+      );
       canvas.drawPath(
         path,
-        Paint()..color = playerColors[owner.colorIndex].withValues(alpha: 0.82),
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = math.max(2.5, 1.1 * scale)
+          ..color = const Color(0xFFE8D29A),
+      );
+      canvas.drawPath(
+        path,
+        Paint()..color = playerColors[owner.colorIndex].withValues(alpha: 0.92),
+      );
+      final center = _toScreen(def.seed);
+      canvas.drawCircle(
+        center + Offset(-def.radius * scale * 0.25, -def.radius * scale * 0.3),
+        def.radius * scale * 0.55,
+        Paint()..color = Colors.white.withValues(alpha: 0.14),
       );
       canvas.drawPath(
         path,
         Paint()
           ..style = PaintingStyle.stroke
           ..strokeWidth = 1.1
-          ..color = const Color(0xFF0E1B2E),
+          ..color = const Color(0xFF0E1B2E).withValues(alpha: 0.55),
       );
     }
 
-    // Country outline.
-    canvas.drawPath(
-      _pathOf(saudiOutline),
-      Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 2.4
-        ..color = kGold,
-    );
-
-    // Valid targets.
+    // Valid targets glow.
     for (final id in highlighted) {
       canvas.drawPath(
         _pathOf(geometry.polygons[id]!),
         Paint()
           ..style = PaintingStyle.stroke
-          ..strokeWidth = 3
+          ..strokeWidth = 3.2
           ..color = Colors.white,
       );
     }
 
-    // Selected territory.
+    // Selected island.
     if (selectedId != null) {
       canvas.drawPath(
         _pathOf(geometry.polygons[selectedId!]!),
         Paint()
           ..style = PaintingStyle.stroke
-          ..strokeWidth = 3.4
+          ..strokeWidth = 3.6
           ..color = kGold,
       );
     }
@@ -886,19 +1073,24 @@ class _MapPainter extends CustomPainter {
         text: TextSpan(
           text: def.nameAr,
           style: TextStyle(
-            color: Colors.black.withValues(alpha: 0.75),
-            fontSize: math.max(8, 2.1 * scale),
-            fontWeight: FontWeight.w700,
+            color: Colors.black.withValues(alpha: 0.78),
+            fontSize: math.max(7.5, 1.85 * scale),
+            fontWeight: FontWeight.w800,
           ),
         ),
         textDirection: TextDirection.rtl,
       )..layout();
       namePainter.paint(
         canvas,
-        center - Offset(namePainter.width / 2, namePainter.height + 7),
+        center - Offset(namePainter.width / 2, namePainter.height + 6),
       );
 
-      final radius = math.max(8.0, 1.9 * scale);
+      final radius = math.max(7.5, 1.7 * scale);
+      canvas.drawCircle(
+        center + const Offset(0, 1.5),
+        radius,
+        Paint()..color = Colors.black.withValues(alpha: 0.35),
+      );
       canvas.drawCircle(center, radius, Paint()..color = kNavy);
       canvas.drawCircle(
         center,
@@ -913,7 +1105,7 @@ class _MapPainter extends CustomPainter {
           text: '$troops',
           style: TextStyle(
             color: kSand,
-            fontSize: radius * 1.05,
+            fontSize: radius * 1.02,
             fontWeight: FontWeight.bold,
           ),
         ),
@@ -922,6 +1114,148 @@ class _MapPainter extends CustomPainter {
       troopPainter.paint(
         canvas,
         center - Offset(troopPainter.width / 2, troopPainter.height / 2),
+      );
+    }
+
+    // Attack animation on top of everything.
+    if (animFromId != null && animToId != null) {
+      _paintAttack(canvas, geometry);
+    }
+  }
+
+  void _paintWaves(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.1
+      ..color = Colors.white.withValues(alpha: 0.07);
+    final random = math.Random(42);
+    for (var i = 0; i < 90; i++) {
+      final x = random.nextDouble() * size.width;
+      final y = random.nextDouble() * size.height;
+      final w = 8 + random.nextDouble() * 14;
+      final path = Path()
+        ..moveTo(x, y)
+        ..quadraticBezierTo(x + w / 2, y - 3, x + w, y);
+      canvas.drawPath(path, paint);
+    }
+  }
+
+  /// Dashed arc for sea routes, bowed upward so long routes (like
+  /// Jeddah to Riyadh) stay visible over the islands between them.
+  void _drawDashedCurve(Canvas canvas, Offset a, Offset b, Paint paint) {
+    final mid = Offset((a.dx + b.dx) / 2, (a.dy + b.dy) / 2);
+    final lift = math.min(56.0, (b - a).distance * 0.22);
+    final control = Offset(mid.dx, mid.dy - lift);
+    Offset pointAt(double t) {
+      final p1 = Offset.lerp(a, control, t)!;
+      final p2 = Offset.lerp(control, b, t)!;
+      return Offset.lerp(p1, p2, t)!;
+    }
+
+    const segments = 60;
+    for (var i = 0; i < segments; i++) {
+      if (i % 2 == 1) continue; // dash, gap, dash, gap...
+      canvas.drawLine(
+        pointAt(i / segments),
+        pointAt((i + 1) / segments),
+        paint,
+      );
+    }
+  }
+
+  /// Curved attack arrow with marching soldier dots and an impact pulse.
+  void _paintAttack(Canvas canvas, TerritoryGeometry geometry) {
+    final from = _toScreen(geometry.labelAnchors[animFromId!]!);
+    final to = _toScreen(geometry.labelAnchors[animToId!]!);
+    final mid = Offset((from.dx + to.dx) / 2, (from.dy + to.dy) / 2);
+    final distance = (to - from).distance;
+    final lift = math.min(70.0, distance * 0.28);
+    final control = Offset(mid.dx, mid.dy - lift);
+
+    Offset pointAt(double t) {
+      final a = Offset.lerp(from, control, t)!;
+      final b = Offset.lerp(control, to, t)!;
+      return Offset.lerp(a, b, t)!;
+    }
+
+    final color = animCaptured ? kGold : Colors.deepOrangeAccent;
+    final progress = animProgress.clamp(0.0, 1.0);
+
+    // Trail of the arrow up to the current progress.
+    final trail = Path()..moveTo(from.dx, from.dy);
+    const steps = 40;
+    for (var i = 1; i <= steps; i++) {
+      final t = progress * i / steps;
+      final p = pointAt(t);
+      trail.lineTo(p.dx, p.dy);
+    }
+    canvas.drawPath(
+      trail,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 4.5
+        ..strokeCap = StrokeCap.round
+        ..color = color.withValues(alpha: 0.9),
+    );
+    canvas.drawPath(
+      trail,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.8
+        ..strokeCap = StrokeCap.round
+        ..color = Colors.white,
+    );
+
+    // Arrowhead at the tip.
+    if (progress > 0.03) {
+      final tip = pointAt(progress);
+      final before = pointAt(math.max(0, progress - 0.04));
+      final angle = math.atan2(tip.dy - before.dy, tip.dx - before.dx);
+      final head = Path()
+        ..moveTo(tip.dx, tip.dy)
+        ..lineTo(
+          tip.dx - 14 * math.cos(angle - 0.45),
+          tip.dy - 14 * math.sin(angle - 0.45),
+        )
+        ..lineTo(
+          tip.dx - 14 * math.cos(angle + 0.45),
+          tip.dy - 14 * math.sin(angle + 0.45),
+        )
+        ..close();
+      canvas.drawPath(head, Paint()..color = color);
+    }
+
+    // Soldier dots marching along the curve behind the tip.
+    for (var i = 0; i < 3; i++) {
+      final t = progress - i * 0.09;
+      if (t <= 0) continue;
+      final p = pointAt(t);
+      canvas.drawCircle(p, 5.5 - i * 0.8, Paint()..color = Colors.white);
+      canvas.drawCircle(
+        p,
+        5.5 - i * 0.8,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.6
+          ..color = color,
+      );
+    }
+
+    // Impact pulse on the target island.
+    if (progress > 0.72) {
+      final pulse = (progress - 0.72) / 0.28;
+      canvas.drawCircle(
+        to,
+        10 + pulse * 30,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 3.5 * (1 - pulse) + 0.5
+          ..color = color.withValues(alpha: (1 - pulse) * 0.9),
+      );
+      canvas.drawCircle(
+        to,
+        8 + pulse * 16,
+        Paint()..color = color.withValues(alpha: (1 - pulse) * 0.35),
       );
     }
   }
@@ -938,11 +1272,19 @@ void showHowToPlay(BuildContext context) {
       title: const Text('طريقة اللعب'),
       content: const SingleChildScrollView(
         child: Text(
-          'هدفك: السيطرة على أقاليم السعودية الـ36 كلها.\n\n'
+          'هدفك: السيطرة على جزر السعودية الـ54 كلها. الخريطة مقسمة '
+          'لأرخبيلات مثل جزر تبوك وجزر الرياض، وكل جزيرة كبرى فيها '
+          'أقاليمها، والخطوط المتقطعة طرق بحرية تربط الجزر البعيدة '
+          '(تقدر توصل من جدة إلى الرياض مثلًا).\n\n'
           'كل دور ثلاث مراحل:\n'
-          '١) التعزيز: تحصل على جنود بعدد أقاليمك (٣ على الأقل) وتوزعهم على أقاليمك.\n'
-          '٢) الهجوم: اهجم من إقليم لك على إقليم عدو مجاور. تهاجم بـ1–3 نرد، والمدافع بـ1–2، والتعادل لصالح المدافع.\n'
-          '٣) التحصين: انقل قوات بين أقاليمك المتصلة ببعضها.\n\n'
+          '١) التعزيز: تحصل على جنود بعدد أقاليمك (٣ على الأقل) وتوزعهم على جزرك.\n'
+          '٢) الهجوم: اختر جزيرة لك ثم جزيرة عدو مرتبطة بها، وهاجم '
+          'بنصف جنودك أو كاملهم (يبقى جندي واحد على الأقل عندك). '
+          'الأعلى عددًا يفوز مباشرة بدون نرد: إذا جنودك أكثر تحتل '
+          'الجزيرة ويبقى فيها الفرق، وإذا أقل أو مساوين يُصدّ الهجوم '
+          'وتخسر المهاجمين وينقص المدافعون بقدرهم (التعادل يبقي '
+          'للمدافع جنديًا واحدًا).\n'
+          '٣) التحصين: انقل قوات بين جزرك المتصلة ببعضها.\n\n'
           '🎁 مكافأة الاحتلال:\n'
           'كل إقليم له مكافأة حسب أهميته، مثل الرياض +10 والدرعية +3. '
           'عند احتلال الإقليم تختار: جنودًا يضافون فيه فورًا، أو بطاقات تعزيز '

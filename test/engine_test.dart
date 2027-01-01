@@ -33,26 +33,25 @@ GameEngine controlledGame({
   return engine;
 }
 
-/// Attacks until capture (with overwhelming force this is quick).
+/// Captures [to] from [from] with overwhelming force in one attack:
+/// sends 30 against the default 1 defender, leaving 29 standing there.
 void capture(GameEngine engine, String from, String to) {
-  var guard = 0;
-  while (engine.territories[to]!.ownerId != 0 && guard++ < 50) {
-    engine.territories[from]!.troops = 30;
-    final result = engine.attack(from, to, 3);
-    expect(result, isNotNull);
-  }
-  expect(engine.territories[to]!.ownerId, 0, reason: 'should capture $to');
+  engine.territories[from]!.troops = 31;
+  final result = engine.attack(from, to, 30);
+  expect(result, isNotNull);
+  expect(result!.captured, isTrue, reason: 'should capture $to');
+  expect(engine.territories[to]!.ownerId, 0);
   expect(engine.pendingBonusTerritoryId, to);
 }
 
 void main() {
   group('map data', () {
-    test('has 36 territories with Riyadh +10 and Diriyah +3', () {
-      expect(territoryDefs.length, 36);
+    test('has 54 island territories with Riyadh +10 and Diriyah +3', () {
+      expect(territoryDefs.length, 54);
       final byId = {for (final d in territoryDefs) d.id: d};
       expect(byId['riyadh']!.captureBonus, 10);
       expect(byId['diriyah']!.captureBonus, 3);
-      expect(territoryDefs.map((d) => d.id).toSet().length, 36);
+      expect(territoryDefs.map((d) => d.id).toSet().length, 54);
     });
 
     test('every territory has a polygon and at least two neighbors', () {
@@ -88,10 +87,30 @@ void main() {
       expect(visited.length, territoryDefs.length);
     });
 
-    test('Riyadh borders Diriyah', () {
+    test('Riyadh borders Diriyah and has a sea route from Jeddah', () {
+      final geometry = TerritoryGeometry.instance;
+      expect(geometry.areAdjacent('riyadh', 'diriyah'), isTrue);
+      expect(geometry.areAdjacent('jeddah', 'riyadh'), isTrue);
+      expect(geometry.isSeaRoute('jeddah', 'riyadh'), isTrue);
+      expect(seaRoutes.length, greaterThanOrEqualTo(6));
+    });
+
+    test('territories form 8 island archipelagos', () {
+      expect(islandGroups.length, 8);
+      for (final group in islandGroups) {
+        final members = territoryDefs
+            .where((d) => d.groupId == group.id)
+            .length;
+        expect(members, greaterThanOrEqualTo(6), reason: group.id);
+      }
+      // Tabuk and Riyadh each have their own archipelago of sub-territories.
       expect(
-        TerritoryGeometry.instance.areAdjacent('riyadh', 'diriyah'),
-        isTrue,
+        territoryDefs.where((d) => d.groupId == 'tabuk').length,
+        greaterThanOrEqualTo(6),
+      );
+      expect(
+        territoryDefs.where((d) => d.groupId == 'riyadh').length,
+        greaterThanOrEqualTo(6),
       );
     });
   });
@@ -104,7 +123,7 @@ void main() {
         random: math.Random(1),
       );
       expect(engine.players.length, 10);
-      expect(engine.territories.length, 36);
+      expect(engine.territories.length, 54);
       for (final player in engine.players) {
         expect(engine.territoriesOf(player.id), isNotEmpty);
       }
@@ -116,7 +135,7 @@ void main() {
     test('reinforcements are at least 3 and scale with territory count', () {
       final engine = controlledGame(humanTerritories: {'riyadh': 5});
       expect(engine.reinforcementsFor(0), 3);
-      expect(engine.reinforcementsFor(1), 11); // 35 territories ~/ 3
+      expect(engine.reinforcementsFor(1), 17); // 53 territories ~/ 3
     });
 
     test('placing all reinforcements moves to the attack phase', () {
@@ -143,17 +162,16 @@ void main() {
     test('capturing Riyadh grants +10 troops when troops are chosen', () {
       final engine = controlledGame(humanTerritories: {'diriyah': 30});
       capture(engine, 'diriyah', 'riyadh');
+      expect(engine.territories['riyadh']!.troops, 29); // 30 sent - 1 defender
       expect(engine.chooseCaptureBonus(BonusChoice.troops), isTrue);
-      expect(engine.territories['riyadh']!.troops, 10);
-      expect(engine.moveAfterCapture(3), isTrue);
-      expect(engine.territories['riyadh']!.troops, 13);
+      expect(engine.territories['riyadh']!.troops, 39); // +10 bonus
     });
 
     test('capturing Diriyah grants +3 troops or 1 card', () {
       final troopsGame = controlledGame(humanTerritories: {'riyadh': 30});
       capture(troopsGame, 'riyadh', 'diriyah');
       troopsGame.chooseCaptureBonus(BonusChoice.troops);
-      expect(troopsGame.territories['diriyah']!.troops, 3);
+      expect(troopsGame.territories['diriyah']!.troops, 32); // 29 + 3 bonus
 
       final cardsGame = controlledGame(humanTerritories: {'riyadh': 30});
       capture(cardsGame, 'riyadh', 'diriyah');
@@ -168,7 +186,6 @@ void main() {
       capture(engine, 'diriyah', 'riyadh');
       engine.chooseCaptureBonus(BonusChoice.cards);
       expect(engine.players[0].cards, 4);
-      engine.moveAfterCapture(3);
       engine.finishAttacking();
       engine.endTurn(); // AI turn
       engine.currentPlayerIndex = 0;
@@ -183,8 +200,7 @@ void main() {
       final engine = controlledGame(humanTerritories: {'diriyah': 30});
       capture(engine, 'diriyah', 'riyadh');
       engine.chooseCaptureBonus(BonusChoice.troops);
-      engine.moveAfterCapture(3);
-      expect(engine.territories['riyadh']!.troops, 13);
+      expect(engine.territories['riyadh']!.troops, 39);
 
       // Lose Riyadh, then take it back: the +10 is granted again.
       engine.territories['riyadh']!.ownerId = 1;
@@ -192,15 +208,16 @@ void main() {
       engine.phase = GamePhase.attack;
       capture(engine, 'diriyah', 'riyadh');
       engine.chooseCaptureBonus(BonusChoice.troops);
-      expect(engine.territories['riyadh']!.troops, 10);
+      expect(engine.territories['riyadh']!.troops, 39); // bonus granted again
     });
 
-    test('bonus must be chosen before moving troops in', () {
+    test('pending bonus blocks further attacks until chosen', () {
       final engine = controlledGame(humanTerritories: {'diriyah': 30});
       capture(engine, 'diriyah', 'riyadh');
-      expect(engine.moveAfterCapture(3), isFalse);
+      expect(engine.hasPendingCapture, isTrue);
+      expect(engine.canAttack('riyadh', 'kharj'), isFalse);
       engine.chooseCaptureBonus(BonusChoice.cards);
-      expect(engine.moveAfterCapture(3), isTrue);
+      expect(engine.hasPendingCapture, isFalse);
     });
   });
 
@@ -212,6 +229,10 @@ void main() {
       expect(engine.canAttack('riyadh', 'tabuk'), isFalse);
       expect(engine.canAttack('riyadh', 'diriyah'), isFalse);
       expect(engine.attack('riyadh', 'tabuk', 3), isNull);
+      // But the Jeddah sea route reaches Riyadh.
+      expect(engine.canAttack('jeddah', 'riyadh'), isFalse); // not owned
+      final sea = controlledGame(humanTerritories: {'jeddah': 10});
+      expect(sea.canAttack('jeddah', 'riyadh'), isTrue);
     });
 
     test('fortify moves troops through connected own territories', () {
@@ -230,6 +251,67 @@ void main() {
     });
   });
 
+  group('deterministic combat (higher number wins, no dice)', () {
+    test('half and full attack counts leave one troop behind', () {
+      final engine = controlledGame(humanTerritories: {'riyadh': 10});
+      expect(engine.halfAttackCount('riyadh'), 5);
+      expect(engine.fullAttackCount('riyadh'), 9);
+      engine.territories['riyadh']!.troops = 3;
+      expect(engine.halfAttackCount('riyadh'), 1);
+      expect(engine.fullAttackCount('riyadh'), 2);
+      engine.territories['riyadh']!.troops = 2;
+      expect(engine.halfAttackCount('riyadh'), 1);
+      expect(engine.fullAttackCount('riyadh'), 1);
+    });
+
+    test('attacking with more troops captures and leaves the difference', () {
+      final engine = controlledGame(
+        humanTerritories: {'diriyah': 11},
+        enemyTroops: 6,
+      );
+      final result = engine.attack('diriyah', 'riyadh', 10)!;
+      expect(result.captured, isTrue);
+      expect(result.remainingTroops, 4);
+      expect(engine.territories['riyadh']!.ownerId, 0);
+      expect(engine.territories['riyadh']!.troops, 4);
+      expect(engine.territories['diriyah']!.troops, 1);
+    });
+
+    test('attacking with fewer troops fails and weakens the defender', () {
+      final engine = controlledGame(
+        humanTerritories: {'diriyah': 5},
+        enemyTroops: 6,
+      );
+      final result = engine.attack('diriyah', 'riyadh', 4)!;
+      expect(result.captured, isFalse);
+      expect(engine.territories['diriyah']!.troops, 1);
+      expect(engine.territories['riyadh']!.troops, 2); // 6 - 4
+      expect(engine.territories['riyadh']!.ownerId, 1);
+    });
+
+    test('a tie is repelled and leaves the defender with 1 troop', () {
+      final engine = controlledGame(
+        humanTerritories: {'diriyah': 7},
+        enemyTroops: 6,
+      );
+      final result = engine.attack('diriyah', 'riyadh', 6)!;
+      expect(result.captured, isFalse);
+      expect(engine.territories['riyadh']!.troops, 1);
+      expect(engine.territories['riyadh']!.ownerId, 1);
+      expect(engine.territories['diriyah']!.troops, 1);
+    });
+
+    test('sea route attack from Jeddah can capture Riyadh', () {
+      final engine = controlledGame(
+        humanTerritories: {'jeddah': 20},
+        enemyTroops: 5,
+      );
+      final result = engine.attack('jeddah', 'riyadh', 19)!;
+      expect(result.captured, isTrue);
+      expect(engine.territories['riyadh']!.troops, 14);
+    });
+  });
+
   group('AI and persistence', () {
     test('AI completes a full turn and returns play to the human', () {
       final engine = GameEngine.newGame(
@@ -243,7 +325,7 @@ void main() {
       expect(engine.currentPlayer.isHuman, isFalse);
       engine.aiReinforce();
       var attacks = 0;
-      while (engine.aiAttackOnce(attacks)) {
+      while (engine.aiAttackOnce(attacks) != null) {
         attacks++;
         expect(attacks, lessThan(30));
       }
@@ -263,7 +345,7 @@ void main() {
       while (engine.phase != GamePhase.finished && turns < 300) {
         engine.aiReinforce();
         var attacks = 0;
-        while (engine.aiAttackOnce(attacks)) {
+        while (engine.aiAttackOnce(attacks) != null) {
           attacks++;
         }
         if (engine.phase == GamePhase.finished) break;
@@ -287,6 +369,14 @@ void main() {
       expect(restored.players[0].cards, 2);
       expect(restored.difficulty, Difficulty.medium);
       expect(restored.phase, GamePhase.attack);
+    });
+
+    test('a v1 save (old map) is rejected instead of resuming broken', () {
+      final engine = controlledGame(humanTerritories: {'riyadh': 9});
+      final json =
+          jsonDecode(jsonEncode(engine.toJson())) as Map<String, dynamic>;
+      json.remove('mapVersion');
+      expect(() => GameEngine.fromJson(json), throwsFormatException);
     });
   });
 }

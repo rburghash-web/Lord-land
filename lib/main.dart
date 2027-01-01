@@ -79,86 +79,98 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      body: SafeArea(
-        child: Center(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 24),
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                const Text(
-                  '⭐',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(fontSize: 44),
-                ),
-                const Text(
-                  'Lord-land',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(
-                    color: kGold,
-                    fontSize: 42,
-                    fontWeight: FontWeight.bold,
-                    letterSpacing: 1,
+      body: Container(
+        decoration: const BoxDecoration(
+          gradient: LinearGradient(
+            colors: [Color(0xFF0B2E4F), Color(0xFF0E4A6E), kNavy],
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+          ),
+        ),
+        child: SafeArea(
+          child: Center(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 24),
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const Text(
+                    '⭐',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(fontSize: 44),
                   ),
-                ),
-                const Text(
-                  'سيطر على أقاليم السعودية',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(color: kSand, fontSize: 17),
-                ),
-                const SizedBox(height: 36),
-                FilledButton.icon(
-                  icon: const Icon(Icons.play_arrow),
-                  label: const Text('لعبة محلية جديدة'),
-                  onPressed: () async {
-                    final engine = await Navigator.of(context).push<GameEngine>(
-                      MaterialPageRoute(builder: (_) => const SetupScreen()),
-                    );
-                    if (engine != null && mounted) await _openGame(engine);
-                  },
-                ),
-                const SizedBox(height: 12),
-                OutlinedButton.icon(
-                  icon: const Icon(Icons.restore),
-                  label: const Text('استكمال اللعبة'),
-                  onPressed: _hasSave ? _continueGame : null,
-                ),
-                const SizedBox(height: 12),
-                OutlinedButton.icon(
-                  icon: const Icon(Icons.public),
-                  label: const Text('اللعب أونلاين (قريبًا)'),
-                  onPressed: () => _comingSoon('اللعب أونلاين'),
-                ),
-                const SizedBox(height: 12),
-                OutlinedButton.icon(
-                  icon: const Icon(Icons.storefront),
-                  label: const Text('المتجر (قريبًا)'),
-                  onPressed: () => _comingSoon('المتجر'),
-                ),
-                const SizedBox(height: 12),
-                OutlinedButton.icon(
-                  icon: const Icon(Icons.bar_chart),
-                  label: const Text('الإحصائيات'),
-                  onPressed: () => Navigator.of(context).push(
-                    MaterialPageRoute(builder: (_) => const StatsScreen()),
+                  const Text(
+                    'Lord-land',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      color: kGold,
+                      fontSize: 42,
+                      fontWeight: FontWeight.bold,
+                      letterSpacing: 1,
+                    ),
                   ),
-                ),
-                const SizedBox(height: 12),
-                OutlinedButton.icon(
-                  icon: const Icon(Icons.settings),
-                  label: const Text('الإعدادات'),
-                  onPressed: () => Navigator.of(context).push(
-                    MaterialPageRoute(builder: (_) => const SettingsScreen()),
+                  const Text(
+                    'سيطر على جزر السعودية الـ54',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(color: kSand, fontSize: 17),
                   ),
-                ),
-                const SizedBox(height: 12),
-                TextButton.icon(
-                  icon: const Icon(Icons.help_outline),
-                  label: const Text('طريقة اللعب'),
-                  onPressed: () => showHowToPlay(context),
-                ),
-              ],
+                  const SizedBox(height: 36),
+                  FilledButton.icon(
+                    icon: const Icon(Icons.play_arrow),
+                    label: const Text('لعبة محلية جديدة'),
+                    onPressed: () async {
+                      final engine = await Navigator.of(context)
+                          .push<GameEngine>(
+                            MaterialPageRoute(
+                              builder: (_) => const SetupScreen(),
+                            ),
+                          );
+                      if (engine != null && mounted) await _openGame(engine);
+                    },
+                  ),
+                  const SizedBox(height: 12),
+                  OutlinedButton.icon(
+                    icon: const Icon(Icons.restore),
+                    label: const Text('استكمال اللعبة'),
+                    onPressed: _hasSave ? _continueGame : null,
+                  ),
+                  const SizedBox(height: 12),
+                  OutlinedButton.icon(
+                    icon: const Icon(Icons.public),
+                    label: const Text('اللعب أونلاين (قريبًا)'),
+                    onPressed: () => _comingSoon('اللعب أونلاين'),
+                  ),
+                  const SizedBox(height: 12),
+                  OutlinedButton.icon(
+                    icon: const Icon(Icons.storefront),
+                    label: const Text('المتجر (قريبًا)'),
+                    onPressed: () => _comingSoon('المتجر'),
+                  ),
+                  const SizedBox(height: 12),
+                  OutlinedButton.icon(
+                    icon: const Icon(Icons.bar_chart),
+                    label: const Text('الإحصائيات'),
+                    onPressed: () => Navigator.of(context).push(
+                      MaterialPageRoute(builder: (_) => const StatsScreen()),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  OutlinedButton.icon(
+                    icon: const Icon(Icons.settings),
+                    label: const Text('الإعدادات'),
+                    onPressed: () => Navigator.of(context).push(
+                      MaterialPageRoute(builder: (_) => const SettingsScreen()),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  TextButton.icon(
+                    icon: const Icon(Icons.help_outline),
+                    label: const Text('طريقة اللعب'),
+                    onPressed: () => showHowToPlay(context),
+                  ),
+                ],
+              ),
             ),
           ),
         ),
@@ -190,7 +202,7 @@ class _SetupScreenState extends State<SetupScreen> {
           padding: const EdgeInsets.all(20),
           children: [
             const Text(
-              'الخريطة: السعودية (36 إقليمًا)',
+              'الخريطة: جزر السعودية (54 إقليمًا في 8 أرخبيلات)',
               style: TextStyle(color: kSand, fontSize: 16),
             ),
             const SizedBox(height: 24),
