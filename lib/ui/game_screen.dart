@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import '../game/engine.dart';
 import '../game/territories.dart';
 import 'common.dart';
+import 'motion.dart';
 
 class GameScreen extends StatefulWidget {
   const GameScreen({
@@ -38,13 +39,18 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
   String? _animFromId;
   String? _animToId;
   bool _animCaptured = false;
-  String? _animLabel;
+  // Top status bar, in the reference video's formula: it names the
+  // current event («فهد يهاجم العلا من ينبع») and persists until
+  // the next event replaces it.
+  String? _statusText;
+  Color? _statusColor;
 
   // Fortify route animation: troops travel the owned path territory
   // by territory, for the human and AI alike, so a long move (say
   // Riyadh to Tabuk through owned land) is visibly legal.
   late final AnimationController _fortifyController;
   List<String>? _fortifyPath;
+  int _fortifyCount = 0;
 
   final _mapKey = GlobalKey<_MapViewState>();
 
@@ -88,32 +94,13 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
     super.dispose();
   }
 
-  // Attack pacing: about a second per attack — readable, but the
-  // v3 slowdown made AI turns drag, so pauses between AI actions are
-  // short and the in-game speed button can cut them further.
-  Duration get _aiDelay => switch (_aiSpeed) {
-    0 => const Duration(milliseconds: 650),
-    2 => const Duration(milliseconds: 140),
-    _ => const Duration(milliseconds: 300),
-  };
+  // Event pacing like the reference video: roughly one second per
+  // opponent event at normal speed (camera glide + red attack line
+  // + short result hold), and the speed button compresses every
+  // part of it, camera travel included.
+  EventPacing get _pacing => eventPacing(_aiSpeed);
 
-  Duration get _aiAnimDuration => switch (_aiSpeed) {
-    0 => const Duration(milliseconds: 1400),
-    2 => const Duration(milliseconds: 600),
-    _ => const Duration(milliseconds: 950),
-  };
-
-  Duration get _cameraDuration => switch (_aiSpeed) {
-    0 => const Duration(milliseconds: 650),
-    2 => const Duration(milliseconds: 300),
-    _ => const Duration(milliseconds: 450),
-  };
-
-  Duration get _resultPause => switch (_aiSpeed) {
-    0 => const Duration(milliseconds: 400),
-    2 => const Duration(milliseconds: 150),
-    _ => const Duration(milliseconds: 250),
-  };
+  Duration get _aiDelay => _pacing.betweenEvents;
 
   String get _aiSpeedLabel => switch (_aiSpeed) {
     0 => 'بطيئة',
@@ -143,15 +130,21 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
   Future<void> _focusCamera(
     List<MapPoint> points, {
     double? zoom,
-    Duration? duration,
+    int? speed,
   }) async {
     final mapState = _mapKey.currentState;
     if (mapState == null) return;
-    await mapState.focusOn(
-      points,
-      zoom: zoom,
-      duration: duration ?? _cameraDuration,
-    );
+    await mapState.focusOn(points, zoom: zoom, speed: speed ?? _aiSpeed);
+  }
+
+  void _setStatus(String text, {int? playerId}) {
+    if (!mounted) return;
+    setState(() {
+      _statusText = text;
+      _statusColor = playerId == null
+          ? null
+          : playerColors[engine.players[playerId].colorIndex];
+    });
   }
 
   Future<void> _save() =>
@@ -162,60 +155,118 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
     _save();
   }
 
-  /// Moves the camera to the attack theatre, then plays the slow
-  /// attack arrow animation from [fromId] to [toId] with a pause on
-  /// the result so the player can follow what happened.
+  /// Video-style attack event: the status bar names it, the camera
+  /// glides from wherever the last event ended to frame both troop
+  /// circles, the thick red line shoots between them, then the
+  /// result («احتل كذا» / «فشل هجومه») holds briefly on screen.
   Future<void> _playAttackAnimation({
     required String fromId,
     required String toId,
     required bool captured,
-    required String label,
-    Duration? duration,
+    required int playerId,
+    required int attackingTroops,
+    required int defendingTroops,
+    int? speed,
   }) async {
     if (!mounted) return;
-    setState(() => _animLabel = label);
-    await _focusCamera([engine.defOf(fromId).seed, engine.defOf(toId).seed]);
+    final player = engine.players[playerId];
+    _setStatus(
+      attackStatus(
+        playerName: player.name,
+        isHuman: player.isHuman,
+        fromName: engine.defOf(fromId).nameAr,
+        toName: engine.defOf(toId).nameAr,
+        attackingTroops: attackingTroops,
+        defendingTroops: defendingTroops,
+      ),
+      playerId: playerId,
+    );
+    await _focusCamera([
+      engine.defOf(fromId).seed,
+      engine.defOf(toId).seed,
+    ], speed: speed);
     if (!mounted) return;
     setState(() {
       _animFromId = fromId;
       _animToId = toId;
       _animCaptured = captured;
     });
-    _attackController.duration = duration ?? const Duration(milliseconds: 1000);
-    await _attackController.forward(from: 0);
-    await Future<void>.delayed(_resultPause);
+    final pacing = eventPacing(speed ?? _aiSpeed);
+    _attackController.duration = pacing.attackLine;
+    var resultShown = false;
+    void showResult() {
+      if (resultShown || _attackController.value < 0.55) return;
+      resultShown = true;
+      _setStatus(
+        captured
+            ? captureStatus(
+                playerName: player.name,
+                isHuman: player.isHuman,
+                toName: engine.defOf(toId).nameAr,
+              )
+            : repelledStatus(
+                playerName: player.name,
+                isHuman: player.isHuman,
+                toName: engine.defOf(toId).nameAr,
+              ),
+        playerId: playerId,
+      );
+    }
+
+    _attackController.addListener(showResult);
+    await _attackController.forward(from: 0).orCancel.catchError((_) {});
+    _attackController.removeListener(showResult);
+    showResult();
+    await Future<void>.delayed(pacing.resultHold);
     if (!mounted) return;
     setState(() {
       _animFromId = null;
       _animToId = null;
-      _animLabel = null;
     });
   }
 
-  /// Camera follows the whole owned route while soldier dots travel
-  /// it, so long fortifications read as movement through connected
-  /// territory rather than teleporting.
-  Future<void> _playFortifyAnimation(FortifyResult result) async {
+  /// Camera follows the whole owned route while the troop badge
+  /// travels it, so long fortifications read as movement through
+  /// connected territory rather than teleporting.
+  Future<void> _playFortifyAnimation(
+    FortifyResult result, {
+    required int playerId,
+    int? speed,
+  }) async {
     if (!mounted || result.path.length < 2) return;
-    setState(
-      () => _animLabel =
-          'نقل ${result.count} جنود: '
-          '${engine.defOf(result.fromId).nameAr} ← '
-          '${engine.defOf(result.toId).nameAr} عبر مناطقه المترابطة',
+    final player = engine.players[playerId];
+    _setStatus(
+      moveStatus(
+        playerName: player.name,
+        isHuman: player.isHuman,
+        count: result.count,
+        fromName: engine.defOf(result.fromId).nameAr,
+        toName: engine.defOf(result.toId).nameAr,
+      ),
+      playerId: playerId,
     );
-    await _focusCamera([for (final id in result.path) engine.defOf(id).seed]);
+    await _focusCamera([
+      for (final id in result.path) engine.defOf(id).seed,
+    ], speed: speed);
     if (!mounted) return;
-    setState(() => _fortifyPath = result.path);
-    final perLeg = 260 + 90 * result.path.length;
+    setState(() {
+      _fortifyPath = result.path;
+      _fortifyCount = result.count;
+    });
+    final pacing = eventPacing(speed ?? _aiSpeed);
+    final legs = result.path.length - 1;
     _fortifyController.duration = Duration(
-      milliseconds: perLeg.clamp(700, 1800),
+      milliseconds: (pacing.fortifyPerLeg.inMilliseconds * legs).clamp(
+        420,
+        1500,
+      ),
     );
-    await _fortifyController.forward(from: 0);
-    await Future<void>.delayed(_resultPause);
+    await _fortifyController.forward(from: 0).orCancel.catchError((_) {});
+    await Future<void>.delayed(pacing.resultHold ~/ 2);
     if (!mounted) return;
     setState(() {
       _fortifyPath = null;
-      _animLabel = null;
+      _fortifyCount = 0;
     });
   }
 
@@ -234,9 +285,21 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
         engine.phase != GamePhase.finished) {
       // Camera travels to this player's lands as their turn begins,
       // then follows each of their attacks (inside the animation).
-      await _focusCamera([_centroidOf(engine.currentPlayer.id)], zoom: 1.45);
-      await Future<void>.delayed(_aiDelay);
+      final aiPlayer = engine.currentPlayer;
+      _setStatus(
+        turnStatus(
+          playerName: aiPlayer.name,
+          isHuman: false,
+          phaseName: 'التعزيز',
+        ),
+        playerId: aiPlayer.id,
+      );
+      await _focusCamera([_centroidOf(aiPlayer.id)], zoom: 1.55);
       if (!mounted) break;
+      _setStatus(
+        reinforceStatus(playerName: aiPlayer.name, isHuman: false),
+        playerId: aiPlayer.id,
+      );
       engine.aiReinforce();
       _refresh();
       await Future<void>.delayed(_aiDelay);
@@ -250,11 +313,9 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
           fromId: result.fromId,
           toId: result.toId,
           captured: result.captured,
-          label:
-              '${engine.defOf(result.fromId).nameAr} ← '
-              '${engine.defOf(result.toId).nameAr} '
-              '(${result.attackingTroops} ضد ${result.defendingTroops})',
-          duration: _aiAnimDuration,
+          playerId: aiPlayer.id,
+          attackingTroops: result.attackingTroops,
+          defendingTroops: result.defendingTroops,
         );
         if (!mounted) break;
         await Future<void>.delayed(_aiDelay ~/ 2);
@@ -264,7 +325,7 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
         final fortifyMove = engine.aiFortify();
         _refresh();
         if (fortifyMove != null) {
-          await _playFortifyAnimation(fortifyMove);
+          await _playFortifyAnimation(fortifyMove, playerId: aiPlayer.id);
         }
         if (!mounted) break;
         engine.endTurn();
@@ -278,7 +339,15 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
     } else if (mounted && engine.currentPlayer.isHuman) {
       // Bring the camera back to the human's lands for their turn,
       // then let them choose each complete island's bonus.
-      await _focusCamera([_centroidOf(0)], zoom: 1.3);
+      _setStatus(
+        turnStatus(
+          playerName: engine.players[0].name,
+          isHuman: true,
+          phaseName: 'التعزيز',
+        ),
+        playerId: 0,
+      );
+      await _focusCamera([_centroidOf(0)], zoom: 1.45, speed: 1);
       if (mounted && engine.hasPendingIslandBonus) {
         await _showIslandBonusDialogs();
         _refresh();
@@ -486,9 +555,10 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
       fromId: fromId,
       toId: toId,
       captured: willCapture,
-      label:
-          '${engine.defOf(fromId).nameAr} ← ${engine.defOf(toId).nameAr} '
-          '($send ضد $defenders)',
+      playerId: 0,
+      attackingTroops: send,
+      defendingTroops: defenders,
+      speed: 1,
     );
     if (!mounted) return;
 
@@ -590,7 +660,7 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
         count: count,
         path: path,
       );
-      await _playFortifyAnimation(move);
+      await _playFortifyAnimation(move, playerId: 0, speed: 1);
       if (!mounted) return;
       engine.fortify(fromId, toId, count);
       _selectedId = toId;
@@ -652,18 +722,34 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
           children: [
             _TopHud(engine: engine),
             _PhaseChips(phase: engine.phase),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-              child: Text(
-                _animLabel ?? _phaseInstruction,
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                  color: _animLabel != null ? kGold : kSand,
-                  fontSize: 15,
-                  fontWeight: FontWeight.w700,
+            _StatusBar(
+              text:
+                  _statusText ??
+                  turnStatus(
+                    playerName: engine.currentPlayer.name,
+                    isHuman: engine.currentPlayer.isHuman,
+                    phaseName: switch (engine.phase) {
+                      GamePhase.reinforce => 'التعزيز',
+                      GamePhase.attack => 'الهجوم',
+                      GamePhase.fortify => 'التحصين',
+                      GamePhase.finished => 'انتهت اللعبة',
+                    },
+                  ),
+              color: _statusColor,
+            ),
+            if (engine.currentPlayer.isHuman &&
+                engine.phase != GamePhase.finished)
+              Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 3,
+                ),
+                child: Text(
+                  _phaseInstruction,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(color: kSand, fontSize: 13.5),
                 ),
               ),
-            ),
             if (!engine.currentPlayer.isHuman &&
                 engine.phase != GamePhase.finished)
               Padding(
@@ -691,6 +777,7 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
                   animCaptured: _animCaptured,
                   fortifyPath: _fortifyPath,
                   fortifyProgress: _fortifyController.value,
+                  fortifyCount: _fortifyCount,
                   onTapTerritory: _onTerritoryTap,
                 ),
               ),
@@ -710,11 +797,27 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
               },
               onFinishReinforcing: () {
                 engine.finishReinforcing();
+                _setStatus(
+                  turnStatus(
+                    playerName: engine.players[0].name,
+                    isHuman: true,
+                    phaseName: 'الهجوم',
+                  ),
+                  playerId: 0,
+                );
                 _refresh();
               },
               onFinishAttacking: () {
                 engine.finishAttacking();
                 _selectedId = null;
+                _setStatus(
+                  turnStatus(
+                    playerName: engine.players[0].name,
+                    isHuman: true,
+                    phaseName: 'التحصين',
+                  ),
+                  playerId: 0,
+                );
                 _refresh();
               },
               onEndTurn: () {
@@ -726,6 +829,60 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+/// Top status bar naming the current event, like the reference
+/// video's «Player X attacking A from B» strip. It sits above the
+/// map and never covers it.
+class _StatusBar extends StatelessWidget {
+  const _StatusBar({required this.text, required this.color});
+
+  final String text;
+  final Color? color;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.fromLTRB(10, 6, 10, 2),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+      decoration: BoxDecoration(
+        color: const Color(0xFF0B1D33),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: (color ?? kGold).withValues(alpha: 0.75)),
+      ),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          if (color != null) ...[
+            Container(
+              width: 13,
+              height: 13,
+              decoration: BoxDecoration(
+                color: color,
+                shape: BoxShape.circle,
+                border: Border.all(color: Colors.white70, width: 1.2),
+              ),
+            ),
+            const SizedBox(width: 8),
+          ],
+          Flexible(
+            child: Text(
+              text,
+              textAlign: TextAlign.center,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 15.5,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -1140,6 +1297,7 @@ class _MapView extends StatefulWidget {
     required this.animCaptured,
     required this.fortifyPath,
     required this.fortifyProgress,
+    required this.fortifyCount,
     required this.onTapTerritory,
   });
 
@@ -1152,6 +1310,7 @@ class _MapView extends StatefulWidget {
   final bool animCaptured;
   final List<String>? fortifyPath;
   final double fortifyProgress;
+  final int fortifyCount;
   final void Function(String territoryId) onTapTerritory;
 
   @override
@@ -1171,10 +1330,10 @@ class _MapViewState extends State<_MapView>
   double _baseScale = 1;
 
   late final AnimationController _cameraController;
-  double _camFromZoom = 1;
-  double _camToZoom = 1;
-  Offset _camFromPan = Offset.zero;
-  Offset _camToPan = Offset.zero;
+  CameraPose _camFrom = (pan: Offset.zero, zoom: 1);
+  CameraPose _camTo = (pan: Offset.zero, zoom: 1);
+  double _camTravelDistance = 0;
+  Completer<void>? _cameraCompleter;
 
   static const double _mapWidth = mapWidth;
   static const double _mapHeight = mapHeight;
@@ -1230,11 +1389,26 @@ class _MapViewState extends State<_MapView>
   }
 
   void _onCameraTick() {
-    final t = Curves.easeInOut.transform(_cameraController.value);
+    final pose = cameraPoseAt(
+      _cameraController.value,
+      from: _camFrom,
+      to: _camTo,
+      travelDistance: _camTravelDistance,
+    );
     setState(() {
-      _zoom = _camFromZoom + (_camToZoom - _camFromZoom) * t;
-      _pan = Offset.lerp(_camFromPan, _camToPan, t)!;
+      _zoom = pose.zoom;
+      _pan = pose.pan;
     });
+  }
+
+  /// Manual touch always wins: stop the automatic camera where it
+  /// is and release whoever was waiting for the glide to finish,
+  /// so the turn loop can never hang on a cancelled animation.
+  void stopCamera() {
+    if (_cameraController.isAnimating) _cameraController.stop();
+    final completer = _cameraCompleter;
+    _cameraCompleter = null;
+    if (completer != null && !completer.isCompleted) completer.complete();
   }
 
   Offset _clampPan(Offset pan, double zoom) {
@@ -1245,12 +1419,15 @@ class _MapViewState extends State<_MapView>
     return Offset(pan.dx.clamp(-maxX, maxX), pan.dy.clamp(-maxY, maxY));
   }
 
-  /// Smoothly pans/zooms so [points] are framed in the viewport.
-  /// Used to follow each attack and each AI player's turn.
+  /// Glides the camera so [points] are framed, travelling from
+  /// wherever the previous event left it — the map pans across the
+  /// world to the next event with a zoom dip on long hops, exactly
+  /// the reference video's movement. Duration grows with distance
+  /// and shrinks with the opponent-speed setting.
   Future<void> focusOn(
     List<MapPoint> points, {
     double? zoom,
-    Duration duration = const Duration(milliseconds: 750),
+    int speed = 1,
   }) async {
     if (!mounted || points.isEmpty || _viewport == Size.zero) return;
     var minX = points.first.x, maxX = points.first.x;
@@ -1262,13 +1439,14 @@ class _MapViewState extends State<_MapView>
       maxY = math.max(maxY, point.y);
     }
     final mid = MapPoint((minX + maxX) / 2, (minY + maxY) / 2);
-    var targetZoom = zoom ?? 1.6;
+    var targetZoom = zoom ?? 1.7;
     if (zoom == null) {
-      // Fit both ends of the attack with comfortable padding.
-      const pad = 54.0;
+      // Frame both troop circles with comfortable padding, zoomed
+      // in enough that the red line reads clearly.
+      const pad = 42.0;
       final fitX = _viewport.width / ((maxX - minX + pad) * _baseScale);
       final fitY = _viewport.height / ((maxY - minY + pad) * _baseScale);
-      targetZoom = math.min(fitX, fitY).clamp(0.85, 3.2);
+      targetZoom = math.min(fitX, fitY).clamp(1.05, 2.7);
     }
     targetZoom = targetZoom.clamp(0.8, 4.5);
     final scale = _baseScale * targetZoom;
@@ -1276,12 +1454,28 @@ class _MapViewState extends State<_MapView>
       Offset((_mapWidth / 2 - mid.x) * scale, (_mapHeight / 2 - mid.y) * scale),
       targetZoom,
     );
-    _camFromZoom = _zoom;
-    _camToZoom = targetZoom;
-    _camFromPan = _pan;
-    _camToPan = targetPan;
-    _cameraController.duration = duration;
-    await _cameraController.forward(from: 0);
+    // Where the camera is looking now, in map units, so travel
+    // distance (and therefore duration and zoom dip) is honest.
+    final currentScale = _baseScale * _zoom;
+    final currentMid = MapPoint(
+      _mapWidth / 2 - _pan.dx / currentScale,
+      _mapHeight / 2 - _pan.dy / currentScale,
+    );
+    final travel = math.sqrt(
+      math.pow(mid.x - currentMid.x, 2) + math.pow(mid.y - currentMid.y, 2),
+    );
+    stopCamera();
+    _camFrom = (pan: _pan, zoom: _zoom);
+    _camTo = (pan: targetPan, zoom: targetZoom);
+    _camTravelDistance = travel;
+    _cameraController.duration = cameraTravelDuration(travel, speed);
+    final completer = Completer<void>();
+    _cameraCompleter = completer;
+    _cameraController.forward(from: 0).whenCompleteOrCancel(() {
+      if (identical(_cameraCompleter, completer)) _cameraCompleter = null;
+      if (!completer.isCompleted) completer.complete();
+    });
+    await completer.future;
   }
 
   @override
@@ -1307,45 +1501,50 @@ class _MapViewState extends State<_MapView>
 
         return Stack(
           children: [
-            GestureDetector(
-              onTapUp: (details) {
-                final id = TerritoryGeometry.instance.territoryAt(
-                  toMap(details.localPosition),
-                );
-                if (id != null) widget.onTapTerritory(id);
-              },
-              onScaleStart: (details) {
-                // Manual control always wins over the camera animation.
-                _cameraController.stop();
-                _startZoom = _zoom;
-                _startPan = _pan;
-                _startFocal = details.localFocalPoint;
-              },
-              onScaleUpdate: (details) {
-                setState(() {
-                  _zoom = (_startZoom * details.scale).clamp(0.8, 4.5);
-                  _pan = _clampPan(
-                    _startPan + (details.localFocalPoint - _startFocal),
-                    _zoom,
+            Listener(
+              behavior: HitTestBehavior.opaque,
+              onPointerDown: (_) => stopCamera(),
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTapUp: (details) {
+                  final id = TerritoryGeometry.instance.territoryAt(
+                    toMap(details.localPosition),
                   );
-                });
-              },
-              child: RepaintBoundary(
-                child: CustomPaint(
-                  size: Size(constraints.maxWidth, constraints.maxHeight),
-                  painter: _MapPainter(
-                    engine: widget.engine,
-                    selectedId: widget.selectedId,
-                    highlighted: widget.highlighted,
-                    animFromId: widget.animFromId,
-                    animToId: widget.animToId,
-                    animProgress: widget.animProgress,
-                    animCaptured: widget.animCaptured,
-                    fortifyPath: widget.fortifyPath,
-                    fortifyProgress: widget.fortifyProgress,
-                    scale: scale,
-                    origin: origin,
-                    staticImage: _staticImage,
+                  if (id != null) widget.onTapTerritory(id);
+                },
+                onScaleStart: (details) {
+                  stopCamera();
+                  _startZoom = _zoom;
+                  _startPan = _pan;
+                  _startFocal = details.localFocalPoint;
+                },
+                onScaleUpdate: (details) {
+                  setState(() {
+                    _zoom = (_startZoom * details.scale).clamp(0.8, 4.5);
+                    _pan = _clampPan(
+                      _startPan + (details.localFocalPoint - _startFocal),
+                      _zoom,
+                    );
+                  });
+                },
+                child: RepaintBoundary(
+                  child: CustomPaint(
+                    size: Size(constraints.maxWidth, constraints.maxHeight),
+                    painter: _MapPainter(
+                      engine: widget.engine,
+                      selectedId: widget.selectedId,
+                      highlighted: widget.highlighted,
+                      animFromId: widget.animFromId,
+                      animToId: widget.animToId,
+                      animProgress: widget.animProgress,
+                      animCaptured: widget.animCaptured,
+                      fortifyPath: widget.fortifyPath,
+                      fortifyProgress: widget.fortifyProgress,
+                      fortifyCount: widget.fortifyCount,
+                      scale: scale,
+                      origin: origin,
+                      staticImage: _staticImage,
+                    ),
                   ),
                 ),
               ),
@@ -1357,22 +1556,30 @@ class _MapViewState extends State<_MapView>
                 children: [
                   IconButton.filledTonal(
                     icon: const Icon(Icons.add),
-                    onPressed: () =>
-                        setState(() => _zoom = (_zoom * 1.3).clamp(0.8, 4.5)),
+                    onPressed: () {
+                      stopCamera();
+                      setState(() => _zoom = (_zoom * 1.3).clamp(0.8, 4.5));
+                    },
                   ),
                   IconButton.filledTonal(
                     icon: const Icon(Icons.remove),
-                    onPressed: () => setState(() {
-                      _zoom = (_zoom / 1.3).clamp(0.8, 4.5);
-                      _pan = _clampPan(_pan, _zoom);
-                    }),
+                    onPressed: () {
+                      stopCamera();
+                      setState(() {
+                        _zoom = (_zoom / 1.3).clamp(0.8, 4.5);
+                        _pan = _clampPan(_pan, _zoom);
+                      });
+                    },
                   ),
                   IconButton.filledTonal(
                     icon: const Icon(Icons.center_focus_strong),
-                    onPressed: () => setState(() {
-                      _zoom = 1;
-                      _pan = Offset.zero;
-                    }),
+                    onPressed: () {
+                      stopCamera();
+                      setState(() {
+                        _zoom = 1;
+                        _pan = Offset.zero;
+                      });
+                    },
                   ),
                 ],
               ),
@@ -1395,6 +1602,7 @@ class _MapPainter extends CustomPainter {
     required this.animCaptured,
     required this.fortifyPath,
     required this.fortifyProgress,
+    this.fortifyCount = 0,
     required this.scale,
     required this.origin,
     this.staticImage,
@@ -1411,6 +1619,7 @@ class _MapPainter extends CustomPainter {
       animCaptured = false,
       fortifyPath = null,
       fortifyProgress = 0,
+      fortifyCount = 0,
       staticImage = null;
 
   /// Map units of sea included around the map in the cached image.
@@ -1425,6 +1634,7 @@ class _MapPainter extends CustomPainter {
   final bool animCaptured;
   final List<String>? fortifyPath;
   final double fortifyProgress;
+  final int fortifyCount;
   final double scale;
   final Offset origin;
 
@@ -2776,6 +2986,37 @@ class _MapPainter extends CustomPainter {
           ..color = kGold,
       );
     }
+    // The travelling troop count rides at the head of the march.
+    if (fortifyCount > 0 && progress > 0.02) {
+      final head = pointAt(progress);
+      final badge = _cachedText(
+        '$fortifyCount',
+        const TextStyle(
+          color: Color(0xFF1A1405),
+          fontSize: 13,
+          fontWeight: FontWeight.w900,
+        ),
+        TextDirection.ltr,
+      );
+      final center = head + const Offset(0, -17);
+      final rect = Rect.fromCenter(
+        center: center,
+        width: badge.width + 13,
+        height: badge.height + 5,
+      );
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(rect, const Radius.circular(9)),
+        Paint()..color = kGold,
+      );
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(rect, const Radius.circular(9)),
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.6
+          ..color = const Color(0xFF263238),
+      );
+      badge.paint(canvas, center - Offset(badge.width / 2, badge.height / 2));
+    }
   }
 
   void _paintWaves(Canvas canvas, Size size) {
@@ -2837,99 +3078,97 @@ class _MapPainter extends CustomPainter {
     }
   }
 
-  /// Curved attack arrow with marching soldier dots and an impact pulse.
+  /// Attack event in the reference video's style: a thick straight
+  /// red line shoots from the attacker's troop circle to the
+  /// defender's, red rings grip both circles, soldier dots run the
+  /// line, and a capture flash pulses over the taken territory
+  /// (a fading grey ring when the attack is repelled).
   void _paintAttack(Canvas canvas, TerritoryGeometry geometry) {
     final from = _toScreen(geometry.labelAnchors[animFromId!]!);
     final to = _toScreen(geometry.labelAnchors[animToId!]!);
-    final mid = Offset((from.dx + to.dx) / 2, (from.dy + to.dy) / 2);
-    final distance = (to - from).distance;
-    final lift = math.min(70.0, distance * 0.28);
-    final control = Offset(mid.dx, mid.dy - lift);
-
-    Offset pointAt(double t) {
-      final a = Offset.lerp(from, control, t)!;
-      final b = Offset.lerp(control, to, t)!;
-      return Offset.lerp(a, b, t)!;
-    }
-
-    final color = animCaptured ? kGold : Colors.deepOrangeAccent;
     final progress = animProgress.clamp(0.0, 1.0);
+    final line = attackLineAt(progress, from: from, to: to);
+    const red = Color(0xFFE0231C);
+    final circleRadius = math.max(8.5, 2.35 * scale);
 
-    // Trail of the arrow up to the current progress.
-    final trail = Path()..moveTo(from.dx, from.dy);
-    const steps = 40;
-    for (var i = 1; i <= steps; i++) {
-      final t = progress * i / steps;
-      final p = pointAt(t);
-      trail.lineTo(p.dx, p.dy);
-    }
-    canvas.drawPath(
-      trail,
-      Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 4.5
-        ..strokeCap = StrokeCap.round
-        ..color = color.withValues(alpha: 0.9),
-    );
-    canvas.drawPath(
-      trail,
-      Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 1.8
-        ..strokeCap = StrokeCap.round
-        ..color = Colors.white,
-    );
-
-    // Arrowhead at the tip.
-    if (progress > 0.03) {
-      final tip = pointAt(progress);
-      final before = pointAt(math.max(0, progress - 0.04));
-      final angle = math.atan2(tip.dy - before.dy, tip.dx - before.dx);
-      final head = Path()
-        ..moveTo(tip.dx, tip.dy)
-        ..lineTo(
-          tip.dx - 14 * math.cos(angle - 0.45),
-          tip.dy - 14 * math.sin(angle - 0.45),
-        )
-        ..lineTo(
-          tip.dx - 14 * math.cos(angle + 0.45),
-          tip.dy - 14 * math.sin(angle + 0.45),
-        )
-        ..close();
-      canvas.drawPath(head, Paint()..color = color);
+    // Capture flash over the territory once the line lands.
+    if (line.pulse > 0 && animCaptured) {
+      _drawTerritory(
+        canvas,
+        animToId!,
+        Paint()
+          ..color = red.withValues(
+            alpha: 0.34 * math.sin(math.pi * line.pulse.clamp(0.0, 1.0)),
+          ),
+      );
     }
 
-    // Soldier dots marching along the curve behind the tip.
+    // The thick red line itself, with a soft shadow under it.
+    canvas.drawLine(
+      line.start + const Offset(0, 2),
+      line.end + const Offset(0, 2),
+      Paint()
+        ..strokeWidth = 7
+        ..strokeCap = StrokeCap.round
+        ..color = Colors.black.withValues(alpha: 0.28),
+    );
+    canvas.drawLine(
+      line.start,
+      line.end,
+      Paint()
+        ..strokeWidth = 6.5
+        ..strokeCap = StrokeCap.round
+        ..color = red,
+    );
+
+    // Soldier dots running the line behind its tip.
     for (var i = 0; i < 3; i++) {
-      final t = progress - i * 0.09;
-      if (t <= 0) continue;
-      final p = pointAt(t);
-      canvas.drawCircle(p, 5.5 - i * 0.8, Paint()..color = Colors.white);
+      final t = (progress / 0.42) - i * 0.16;
+      if (t <= 0 || t > 1) continue;
+      final point = Offset.lerp(from, to, t)!;
+      canvas.drawCircle(point, 4.6 - i * 0.7, Paint()..color = Colors.white);
       canvas.drawCircle(
-        p,
-        5.5 - i * 0.8,
+        point,
+        4.6 - i * 0.7,
         Paint()
           ..style = PaintingStyle.stroke
           ..strokeWidth = 1.6
-          ..color = color,
+          ..color = red,
       );
     }
 
-    // Impact pulse on the target island.
-    if (progress > 0.72) {
-      final pulse = (progress - 0.72) / 0.28;
+    // Red rings gripping both troop circles, as in the video.
+    for (final center in [from, to]) {
       canvas.drawCircle(
-        to,
-        10 + pulse * 30,
+        center,
+        circleRadius + 4.5,
         Paint()
           ..style = PaintingStyle.stroke
-          ..strokeWidth = 3.5 * (1 - pulse) + 0.5
-          ..color = color.withValues(alpha: (1 - pulse) * 0.9),
+          ..strokeWidth = 4.2
+          ..color = red,
+      );
+    }
+
+    // Impact pulse on the defender once the line has landed.
+    if (line.pulse > 0) {
+      final pulse = line.pulse;
+      canvas.drawCircle(
+        to,
+        circleRadius + 6 + pulse * 34,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 4 * (1 - pulse) + 0.6
+          ..color = (animCaptured ? red : Colors.blueGrey).withValues(
+            alpha: (1 - pulse) * 0.95,
+          ),
       );
       canvas.drawCircle(
         to,
-        8 + pulse * 16,
-        Paint()..color = color.withValues(alpha: (1 - pulse) * 0.35),
+        circleRadius + pulse * 15,
+        Paint()
+          ..color = (animCaptured ? red : Colors.blueGrey).withValues(
+            alpha: (1 - pulse) * 0.30,
+          ),
       );
     }
   }
