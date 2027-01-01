@@ -113,7 +113,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   ),
                   const SizedBox(height: 6),
                   const Text(
-                    'الإصدار 5.5.0 • زيادة الجزيرة الكاملة',
+                    'الإصدار 5.6.0 • خصم يفكر كإنسان',
                     textAlign: TextAlign.center,
                     style: TextStyle(color: kSand, fontSize: 13),
                   ),

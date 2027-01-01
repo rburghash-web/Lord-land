@@ -742,6 +742,254 @@ void main() {
     });
   });
 
+  group('human-like AI planning', () {
+    /// Controlled AI turn: player 1 is the AI under test. The rest of
+    /// the map is split between players 0 and 2 so nobody accidentally
+    /// owns a complete island unless the scenario says so.
+    GameEngine aiScenario({
+      required Map<String, int> aiTerritories,
+      Map<String, int> enemyTerritories = const {},
+      Map<String, int> leaderTerritories = const {},
+      int enemyTroops = 1,
+      Difficulty difficulty = Difficulty.hard,
+      int seed = 7,
+    }) {
+      final engine = GameEngine.newGame(
+        aiCount: 2,
+        difficulty: difficulty,
+        random: math.Random(seed),
+      );
+      for (var i = 0; i < territoryDefs.length; i++) {
+        final state = engine.territories[territoryDefs[i].id]!;
+        state.ownerId = i.isEven ? 0 : 2;
+        state.troops = enemyTroops;
+      }
+      enemyTerritories.forEach((id, troops) {
+        engine.territories[id]!
+          ..ownerId = 0
+          ..troops = troops;
+      });
+      leaderTerritories.forEach((id, troops) {
+        engine.territories[id]!
+          ..ownerId = 2
+          ..troops = troops;
+      });
+      aiTerritories.forEach((id, troops) {
+        engine.territories[id]!
+          ..ownerId = 1
+          ..troops = troops;
+      });
+      engine.currentPlayerIndex = 1;
+      engine.phase = GamePhase.reinforce;
+      engine.reinforcementsRemaining = GameEngine.baseReinforcements;
+      engine.pendingIslandBonusGroupIds
+        ..clear()
+        ..addAll(engine.completeIslandsOf(1).map((g) => g.id));
+      return engine;
+    }
+
+    Map<String, int> islandExcept(
+      String groupId,
+      String exceptId, {
+      int troops = 2,
+    }) => {
+      for (final d in territoryDefs.where(
+        (d) => d.groupId == groupId && d.id != exceptId,
+      ))
+        d.id: troops,
+    };
+
+    Map<String, int> wholeIslandAi(String groupId, {int troops = 2}) => {
+      for (final d in territoryDefs.where((d) => d.groupId == groupId))
+        d.id: troops,
+    };
+
+    test('completes its island instead of taking a weak side target', () {
+      final engine = aiScenario(
+        aiTerritories: {
+          ...islandExcept('tabuk', 'haql'),
+          'tabuk': 10,
+          'rafha': 10, // tempting weak hafar next door
+        },
+        enemyTerritories: {'haql': 2},
+      );
+      engine.phase = GamePhase.attack;
+      final result = engine.aiAttackOnce(0);
+      expect(result, isNotNull);
+      expect(result!.toId, 'haql');
+      expect(result.captured, isTrue);
+      expect(engine.ownsWholeIsland(1, 'tabuk'), isTrue);
+    });
+
+    test('breaks the leader complete island at its entrance', () {
+      final engine = aiScenario(
+        aiTerritories: {'rafha': 12, 'tayma': 12},
+        leaderTerritories: wholeIslandAi('eastern', troops: 3),
+      );
+      engine.phase = GamePhase.attack;
+      expect(engine.ownsWholeIsland(2, 'eastern'), isTrue);
+      final result = engine.aiAttackOnce(0);
+      expect(result, isNotNull);
+      expect(result!.toId, 'hafar'); // eastern entrance, bonus +18
+      expect(result.captured, isTrue);
+      expect(engine.ownsWholeIsland(2, 'eastern'), isFalse);
+    });
+
+    test('hard breaks the leader where easy takes the weak target', () {
+      GameEngine scenario(Difficulty difficulty) => aiScenario(
+        difficulty: difficulty,
+        aiTerritories: {'rafha': 12, 'tayma': 12},
+        // A defended entrance: breaking the leader costs real troops,
+        // which easy will not pay while a weak target is available.
+        leaderTerritories: wholeIslandAi('eastern', troops: 5),
+      );
+      final hard = scenario(Difficulty.hard)..phase = GamePhase.attack;
+      expect(hard.aiAttackOnce(0)!.toId, 'hafar');
+
+      final easy = scenario(Difficulty.easy)..phase = GamePhase.attack;
+      final easyResult = easy.aiAttackOnce(0);
+      expect(easyResult, isNotNull);
+      expect(easyResult!.toId, isNot('hafar'));
+    });
+
+    test('defends a threatened complete-island entrance with troops', () {
+      final engine = aiScenario(
+        aiTerritories: {...wholeIslandAi('tabuk'), 'tayma': 2, 'umluj': 8},
+        enemyTerritories: {'qurayyat': 10, 'hail': 2},
+      );
+      expect(engine.pendingIslandBonusGroupIds, ['tabuk']);
+      engine.aiReinforce();
+      // Took the +12 as troops (no cards) and shored up Tayma so the
+      // 9-troop enemy attack can no longer capture it.
+      expect(engine.players[1].cards, 0);
+      expect(engine.territories['tayma']!.troops, greaterThanOrEqualTo(10));
+      expect(engine.phase, GamePhase.attack);
+    });
+
+    test('never attacks a fight it cannot win', () {
+      final engine = aiScenario(aiTerritories: {'riyadh': 4}, enemyTroops: 3);
+      engine.phase = GamePhase.attack;
+      // Full attack sends 3 against 3 defenders: a tie is repelled.
+      expect(engine.aiAttackOnce(0), isNull);
+      expect(engine.territories['riyadh']!.troops, 4);
+    });
+
+    test('stops instead of wasting its army on a worthless capture', () {
+      final engine = aiScenario(aiTerritories: {'riyadh': 6}, enemyTroops: 4);
+      engine.phase = GamePhase.attack;
+      // It could capture a neighbour and be left with 1 troop there
+      // and 1 at the Riyadh entrance: a human keeps the army.
+      expect(engine.aiAttackOnce(0), isNull);
+      expect(engine.territories['riyadh']!.troops, 6);
+    });
+
+    test('reinforces the objective staging ground, not the interior', () {
+      final engine = aiScenario(
+        aiTerritories: {...islandExcept('tabuk', 'haql'), 'tabuk': 4},
+        enemyTerritories: {'haql': 5},
+      );
+      final interiorBefore = engine.territories['wajh']!.troops;
+      final stagingBefore =
+          engine.territories['tabuk']!.troops +
+          engine.territories['duba']!.troops;
+      engine.aiReinforce();
+      final stagingAfter =
+          engine.territories['tabuk']!.troops +
+          engine.territories['duba']!.troops;
+      expect(stagingAfter - stagingBefore, greaterThanOrEqualTo(2));
+      expect(engine.territories['wajh']!.troops, interiorBefore);
+    });
+
+    test('fortifies from the interior to the threatened entrance', () {
+      final engine = aiScenario(
+        aiTerritories: {
+          ...wholeIslandAi('tabuk'),
+          'tabuk': 15,
+          'tayma': 2,
+          'umluj': 8,
+        },
+        enemyTerritories: {'qurayyat': 10, 'hail': 2},
+      );
+      engine.phase = GamePhase.fortify;
+      final result = engine.aiFortify();
+      expect(result, isNotNull);
+      expect(result!.toId, 'tayma');
+      expect(result.fromId, isNot('umluj')); // does not strip the other gate
+      expect(engine.territories['tayma']!.troops, greaterThanOrEqualTo(10));
+    });
+
+    test('banks cards when safe instead of spending them at once', () {
+      final engine = aiScenario(
+        aiTerritories: {
+          ...wholeIslandAi('madinah'),
+          'badr': 10,
+          'hinakiyah': 10,
+        },
+      );
+      engine.players[1].cards = 2;
+      expect(engine.pendingIslandBonusGroupIds, ['madinah']);
+      engine.aiReinforce();
+      // Madinah bonus taken as 3 cards, previous 2 kept: 5 banked.
+      expect(engine.players[1].cards, 5);
+      expect(engine.phase, GamePhase.attack);
+    });
+
+    test('spends banked cards when they complete the island', () {
+      final engine = aiScenario(
+        aiTerritories: {...islandExcept('tabuk', 'haql'), 'tabuk': 4},
+        enemyTerritories: {'haql': 6},
+      );
+      engine.players[1].cards = 2;
+      engine.aiReinforce();
+      expect(engine.players[1].cards, lessThan(2));
+      // Staging strength now beats Haql's 6 defenders.
+      final staging = math.max(
+        engine.territories['tabuk']!.troops,
+        engine.territories['duba']!.troops,
+      );
+      expect(staging - 1, greaterThan(6));
+      final result = engine.aiAttackOnce(0);
+      expect(result!.toId, 'haql');
+      expect(engine.ownsWholeIsland(1, 'tabuk'), isTrue);
+    });
+
+    test('AI-vs-AI simulations stay legal, fast and never hang', () {
+      for (final difficulty in Difficulty.values) {
+        final engine = GameEngine.newGame(
+          aiCount: 5,
+          difficulty: difficulty,
+          random: math.Random(23),
+        );
+        final watch = Stopwatch()..start();
+        var turns = 0;
+        while (engine.phase != GamePhase.finished && turns < 120) {
+          engine.aiReinforce();
+          var attacks = 0;
+          while (engine.aiAttackOnce(attacks) != null) {
+            attacks++;
+            expect(attacks, lessThan(20));
+            if (engine.phase == GamePhase.finished) break;
+          }
+          if (engine.phase == GamePhase.finished) break;
+          engine.aiFortifyAndEnd();
+          turns++;
+          for (final state in engine.territories.values) {
+            expect(state.troops, greaterThanOrEqualTo(1));
+          }
+        }
+        watch.stop();
+        expect(turns, greaterThan(10), reason: '$difficulty');
+        // 120 full AI turns must stay far inside a phone-browser
+        // budget; the UI also spaces them out with animation delays.
+        expect(
+          watch.elapsedMilliseconds,
+          lessThan(15000),
+          reason: '$difficulty took ${watch.elapsedMilliseconds}ms',
+        );
+      }
+    });
+  });
+
   group('AI and persistence', () {
     test('AI completes a full turn and returns play to the human', () {
       final engine = GameEngine.newGame(
