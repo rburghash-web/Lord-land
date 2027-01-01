@@ -69,15 +69,14 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
       _maybeRunAi();
     });
     _save();
-    // If the app was closed right after a capture, resume the pending
-    // bonus dialog so the game can never get stuck.
-    if (engine.hasPendingCapture && engine.currentPlayer.isHuman) {
+    // Complete-island bonuses are chosen at the start of the round;
+    // if the app was closed mid-choice, resume the dialogs so the
+    // game can never get stuck.
+    if (engine.hasPendingIslandBonus && engine.currentPlayer.isHuman) {
       WidgetsBinding.instance.addPostFrameCallback((_) async {
         if (!mounted) return;
-        final toId = engine.pendingBonusTerritoryId;
-        if (toId != null) await _showBonusDialog(toId);
+        await _showIslandBonusDialogs();
         _refresh();
-        if (engine.phase == GamePhase.finished) await _onGameFinished();
       });
     }
   }
@@ -277,8 +276,13 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
     if (engine.phase == GamePhase.finished) {
       await _onGameFinished();
     } else if (mounted && engine.currentPlayer.isHuman) {
-      // Bring the camera back to the human's lands for their turn.
+      // Bring the camera back to the human's lands for their turn,
+      // then let them choose each complete island's bonus.
       await _focusCamera([_centroidOf(0)], zoom: 1.3);
+      if (mounted && engine.hasPendingIslandBonus) {
+        await _showIslandBonusDialogs();
+        _refresh();
+      }
     }
   }
 
@@ -328,7 +332,7 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
   // --- Human interaction -----------------------------------------------------
 
   void _onTerritoryTap(String territoryId) {
-    if (!engine.isHumanTurn || engine.hasPendingCapture) return;
+    if (!engine.isHumanTurn || engine.hasPendingIslandBonus) return;
     if (_animFromId != null) return;
     if (_vibration) HapticFeedback.selectionClick();
     final state = engine.territories[territoryId]!;
@@ -380,6 +384,13 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
     }
   }
 
+  bool _completesIsland(String toId) {
+    final groupId = engine.defOf(toId).groupId;
+    return territoryDefs
+        .where((d) => d.groupId == groupId && d.id != toId)
+        .every((d) => engine.territories[d.id]!.ownerId == 0);
+  }
+
   Future<void> _showAttackDialog(String fromId, String toId) async {
     final half = engine.halfAttackCount(fromId);
     final full = engine.fullAttackCount(fromId);
@@ -404,11 +415,17 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
                   '${engine.territories[fromId]!.troops} • '
                   'المدافعون: $defenders',
                 ),
-                Text(
-                  'مكافأة احتلال ${engine.defOf(toId).nameAr}: '
-                  '+${engine.defOf(toId).captureBonus}',
-                  style: const TextStyle(color: kGold),
-                ),
+                if (_completesIsland(toId))
+                  Text(
+                    'بهذا تكمل ${groupOf(engine.defOf(toId).groupId).nameAr} '
+                    'كاملة: زيادتها '
+                    '+${groupOf(engine.defOf(toId).groupId).reinforcementBonus} '
+                    'كل جولة طول ما هي معك.',
+                    style: const TextStyle(
+                      color: kGold,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
                 const SizedBox(height: 16),
                 const Text('بكم جندي تهاجم؟ الأعلى عددًا يفوز مباشرة.'),
                 const SizedBox(height: 8),
@@ -478,39 +495,47 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
     final result = engine.attack(fromId, toId, send);
     if (result == null) return;
     _refresh();
-    if (result.captured) {
-      await _showBonusDialog(toId);
-      _selectedId = toId;
-    }
+    if (result.captured) _selectedId = toId;
     _refresh();
     if (engine.phase == GamePhase.finished) await _onGameFinished();
   }
 
-  Future<void> _showBonusDialog(String territoryId) async {
-    final bonus = engine.defOf(territoryId).captureBonus;
-    final cards = GameEngine.cardsForBonus(bonus);
-    final choice = await showDialog<BonusChoice>(
-      context: context,
-      barrierDismissible: false,
-      builder: (context) => AlertDialog(
-        title: Text('احتللت ${engine.defOf(territoryId).nameAr}!'),
-        content: const Text(
-          'اختر مكافأة الاحتلال (تُمنح كل مرة تحتل فيها هذا الإقليم):',
+  /// One choice per complete island at the start of the round:
+  /// its bonus as troops to place now, or as cards for later.
+  /// Capturing a single territory grants neither.
+  Future<void> _showIslandBonusDialogs() async {
+    while (mounted &&
+        engine.currentPlayer.isHuman &&
+        engine.pendingIslandBonusGroupIds.isNotEmpty) {
+      final groupId = engine.pendingIslandBonusGroupIds.first;
+      final group = groupOf(groupId);
+      final bonus = group.reinforcementBonus;
+      final cards = GameEngine.cardsForBonus(bonus);
+      final choice = await showDialog<BonusChoice>(
+        context: context,
+        barrierDismissible: false,
+        builder: (context) => AlertDialog(
+          title: Text('${group.nameAr} كاملة معك!'),
+          content: Text(
+            'زيادتها +$bonus كل جولة طول ما الجزيرة كاملة معك. '
+            'اختر زيادتك لهذه الجولة:',
+          ),
+          actions: [
+            OutlinedButton(
+              onPressed: () => Navigator.of(context).pop(BonusChoice.cards),
+              child: Text('$cards بطاقة تعزيز'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(context).pop(BonusChoice.troops),
+              child: Text('+$bonus جنود تعزيز'),
+            ),
+          ],
         ),
-        actions: [
-          OutlinedButton(
-            onPressed: () => Navigator.of(context).pop(BonusChoice.cards),
-            child: Text('$cards بطاقة تعزيز'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(context).pop(BonusChoice.troops),
-            child: Text('+$bonus جنود هنا'),
-          ),
-        ],
-      ),
-    );
-    engine.chooseCaptureBonus(choice ?? BonusChoice.troops);
-    _refresh();
+      );
+      if (!mounted) return;
+      engine.chooseIslandBonus(groupId, choice ?? BonusChoice.troops);
+      _refresh();
+    }
   }
 
   Future<void> _showFortifyDialog(String fromId, String toId) async {
@@ -582,7 +607,8 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
     }
     return switch (engine.phase) {
       GamePhase.reinforce =>
-        'عندك ${engine.reinforcementsRemaining} جنود تعزيز — اختر منطقة لك وضعهم فيها'
+        'تعزيزك: ${engine.reinforcementBreakdownAr(0)} • المتبقي '
+            '${engine.reinforcementsRemaining} — اختر منطقة لك وضعهم فيها'
             '${engine.players[0].cards > 0 ? ' • بطاقاتك: ${engine.players[0].cards}' : ''}',
       GamePhase.attack =>
         'اختر منطقة لك فيها جنديان فأكثر، ثم منطقة عدو مرتبطة بها',
@@ -1007,7 +1033,9 @@ class _BottomPanel extends StatelessWidget {
               '${engine.defOf(selected).nameAr} • '
               'المالك: ${engine.players[engine.territories[selected]!.ownerId].name} • '
               'الجنود: ${engine.territories[selected]!.troops} • '
-              'مكافأة الاحتلال: +${engine.defOf(selected).captureBonus}',
+              '${groupOf(engine.defOf(selected).groupId).nameAr} '
+              'زيادتها +${groupOf(engine.defOf(selected).groupId).reinforcementBonus} '
+              'كل جولة إذا كملت',
               textAlign: TextAlign.center,
               style: const TextStyle(
                 color: kSand,
@@ -1079,7 +1107,7 @@ class _BottomPanel extends StatelessWidget {
           ],
           if (humanTurn && engine.phase == GamePhase.attack)
             FilledButton(
-              onPressed: engine.hasPendingCapture ? null : onFinishAttacking,
+              onPressed: onFinishAttacking,
               child: const Text('إنهاء الهجوم ← التحصين'),
             ),
           if (humanTurn && engine.phase == GamePhase.fortify)
@@ -1685,6 +1713,50 @@ class _MapPainter extends CustomPainter {
       namePainter.paint(
         canvas,
         labelCenter - Offset(namePainter.width / 2, namePainter.height / 2),
+      );
+    }
+
+    // Per-round bonus badge on each island, as in the owner's
+    // reference image; gold-ringed when someone owns it completely.
+    for (final group in islandGroups) {
+      final badgeCenter = _toScreen(
+        MapPoint(group.centerX, group.centerY - group.radiusY * 0.52),
+      );
+      final badgeText = _cachedText(
+        '+${group.reinforcementBonus}',
+        TextStyle(
+          color: Colors.white,
+          fontSize: math.max(10, 2.6 * scale),
+          fontWeight: FontWeight.w900,
+        ),
+        TextDirection.ltr,
+      );
+      final badgeRect = Rect.fromCenter(
+        center: badgeCenter,
+        width: badgeText.width + 16,
+        height: badgeText.height + 7,
+      );
+      final completeOwner = territoryDefs
+          .where((d) => d.groupId == group.id)
+          .map((d) => engine.territories[d.id]!.ownerId)
+          .toSet();
+      final isComplete = completeOwner.length == 1;
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(badgeRect, const Radius.circular(9)),
+        Paint()..color = const Color(0xFF10263F).withValues(alpha: 0.88),
+      );
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(badgeRect, const Radius.circular(9)),
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = isComplete ? 2.4 : 1.2
+          ..color = isComplete
+              ? playerColors[engine.players[completeOwner.first].colorIndex]
+              : Colors.white.withValues(alpha: 0.55),
+      );
+      badgeText.paint(
+        canvas,
+        badgeCenter - Offset(badgeText.width / 2, badgeText.height / 2),
       );
     }
 
@@ -2885,7 +2957,8 @@ void showHowToPlay(BuildContext context) {
           'شرورة). فإذا أخذت جزيرة كاملة، ركّز دفاعك على '
           'مدخليها.\n\n'
           'كل دور ثلاث مراحل:\n'
-          '١) التعزيز: تحصل على جنود بعدد مناطقك (٣ على الأقل) وتوزعهم عليها.\n'
+          '١) التعزيز: تحصل على ٣ جنود أساسية فقط كل جولة، مهما كان '
+          'عدد مناطقك، وتوزعهم عليها.\n'
           '٢) الهجوم: اختر منطقة لك ثم منطقة عدو مرتبطة بها، وهاجم '
           'بنصف جنودك أو كاملهم (يبقى جندي واحد على الأقل عندك). '
           'الأعلى عددًا يفوز مباشرة بدون نرد: إذا جنودك أكثر تحتل '
@@ -2902,12 +2975,16 @@ void showHowToPlay(BuildContext context) {
           'الشريط العلوي يبين جنودك ومناطقك وبطاقاتك وعدد اللاعبين '
           'المتبقين، والشريط السفلي يبين كل لاعب وبطاقاته وجنوده '
           'ومناطقه.\n\n'
-          'مكافأة الاحتلال:\n'
-          'كل منطقة لها مكافأة حسب أهميتها، مثل الرياض +10 والدرعية +3. '
-          'عند احتلال المنطقة تختار: جنودًا يضافون فيها فورًا، أو بطاقات تعزيز '
-          '(عددها = المكافأة ÷ 3 مقربًا لأعلى). كل بطاقة تصرفها في مرحلة '
-          'التعزيز تعطيك +3 جنود تضعهم في أي منطقة لك. '
-          'المكافأة تُمنح كل مرة تحتل فيها المنطقة، حتى لو فقدتها ورجعت أخذتها.\n\n'
+          'زيادة الجزيرة الكاملة:\n'
+          'احتلال منطقة وحدة ما يعطيك أي زيادة ولا بطايق. الزيادة '
+          'تجي فقط إذا احتللت جزيرة كاملة، وتجيك كل جولة طول ما '
+          'الجزيرة كاملة معك، حسب شارتها على الخريطة: تبوك +12، '
+          'الشمال +10، الشرقية +18، المدينة +8، حائل والقصيم +13، '
+          'الرياض +16، مكة +11، الجنوب +9. في بداية جولتك تختار '
+          'زيادة كل جزيرة كاملة: جنود تعزيز توزعهم، أو بطاقات '
+          '(عددها = الزيادة ÷ 3 مقربًا لأعلى، وكل بطاقة تصرفها في '
+          'التعزيز تعطيك +3 جنود). إذا فقدت منطقة من الجزيرة '
+          'تنقطع زيادتها لين تكملها من جديد.\n\n'
           'كبّر الخريطة بإصبعين أو بأزرار + و−، واسحبها للتحريك.',
         ),
       ),

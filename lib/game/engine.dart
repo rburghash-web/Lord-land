@@ -126,11 +126,13 @@ class GameEngine {
   GamePhase phase = GamePhase.reinforce;
   int reinforcementsRemaining = 0;
 
-  /// Territory just captured, waiting for the bonus choice (troops/cards).
-  String? pendingBonusTerritoryId;
+  /// Complete islands whose per-round bonus is waiting for the
+  /// troops-or-cards choice at the start of the reinforce phase.
+  /// Only a whole island ever appears here: capturing a single
+  /// territory grants no troops and no cards.
+  final List<String> pendingIslandBonusGroupIds = [];
 
-  /// After the bonus choice, troops must move from [pendingMoveFromId]
-  /// into the captured territory.
+  /// Legacy pending-move fields kept for save-shape compatibility.
   String? pendingMoveFromId;
   String? pendingMoveToId;
   int pendingMoveMin = 1;
@@ -158,9 +160,14 @@ class GameEngine {
   /// Troops each card is worth when spent in the reinforce phase.
   static const int troopsPerCard = 3;
 
-  /// Cards granted when choosing the card option for a capture bonus.
+  /// Base reinforcements every player receives every round, however
+  /// many territories they own. The only extra income is the bonus
+  /// of each island owned completely (see [IslandGroup]).
+  static const int baseReinforcements = 3;
+
+  /// Cards granted when choosing cards instead of an island bonus.
   /// Delayed and flexible, so worth slightly more than the raw bonus:
-  /// Riyadh (+10) -> 4 cards (12 troops later), Diriyah (+3) -> 1 card.
+  /// Tabuk (+12) -> 4 cards (12 troops later), Madinah (+8) -> 3 cards.
   static int cardsForBonus(int bonus) => (bonus / troopsPerCard).ceil();
 
   factory GameEngine.newGame({
@@ -210,7 +217,7 @@ class GameEngine {
 
   Player get currentPlayer => players[currentPlayerIndex];
   bool get isHumanTurn => currentPlayer.isHuman && phase != GamePhase.finished;
-  bool get hasPendingCapture => pendingBonusTerritoryId != null;
+  bool get hasPendingIslandBonus => pendingIslandBonusGroupIds.isNotEmpty;
 
   TerritoryDef defOf(String id) => territoryDefs.firstWhere((d) => d.id == id);
 
@@ -229,8 +236,41 @@ class GameEngine {
   /// Players still in the game (bottom HUD).
   int get alivePlayerCount => players.where((p) => isAlive(p.id)).length;
 
+  /// Islands [playerId] owns completely right now.
+  List<IslandGroup> completeIslandsOf(int playerId) => [
+    for (final group in islandGroups)
+      if (territoryDefs
+          .where((d) => d.groupId == group.id)
+          .every((d) => territories[d.id]!.ownerId == playerId))
+        group,
+  ];
+
+  bool ownsWholeIsland(int playerId, String groupId) =>
+      completeIslandsOf(playerId).any((g) => g.id == groupId);
+
+  /// Total per-round island bonus [playerId] is entitled to choose
+  /// as troops or cards at the start of their turn.
+  int islandBonusTotalFor(int playerId) =>
+      completeIslandsOf(playerId)
+          .fold(0, (sum, g) => sum + g.reinforcementBonus);
+
+  /// Troops a player receives in a round if every island bonus is
+  /// taken as troops: exactly 3 base, plus complete-island bonuses.
+  /// Territory count alone never adds anything.
   int reinforcementsFor(int playerId) =>
-      math.max(3, territoriesOf(playerId).length ~/ 3);
+      baseReinforcements + islandBonusTotalFor(playerId);
+
+  /// Human-readable breakdown of this round's income, e.g.
+  /// "٣ أساسية + تبوك +12" (digits as in the rest of the UI).
+  String reinforcementBreakdownAr(int playerId) {
+    final islands = completeIslandsOf(playerId);
+    if (islands.isEmpty) return '$baseReinforcements أساسية فقط';
+    final parts = [
+      '$baseReinforcements أساسية',
+      for (final g in islands) '${g.nameAr} +${g.reinforcementBonus}',
+    ];
+    return parts.join(' + ');
+  }
 
   bool isBorder(String territoryId) {
     final owner = territories[territoryId]!.ownerId;
@@ -246,18 +286,51 @@ class GameEngine {
 
   void _beginTurn() {
     phase = GamePhase.reinforce;
-    reinforcementsRemaining = reinforcementsFor(currentPlayer.id);
+    // Exactly 3 base troops every round. Each island owned
+    // completely adds its bonus, chosen as troops or cards before
+    // placing anything; losing one territory of the island cuts
+    // the bonus from the next round until it is whole again.
+    reinforcementsRemaining = baseReinforcements;
+    pendingIslandBonusGroupIds
+      ..clear()
+      ..addAll(completeIslandsOf(currentPlayer.id).map((g) => g.id));
     _addLog(
-      'دور ${currentPlayer.name}: +$reinforcementsRemaining تعزيزات '
-      '(${territoriesOf(currentPlayer.id).length} إقليمًا).',
+      'دور ${currentPlayer.name}: تعزيز '
+      '${reinforcementBreakdownAr(currentPlayer.id)}.',
     );
+  }
+
+  /// Resolves one complete island's per-round bonus: troops added
+  /// to this round's placement pool, or cards instead. This is the
+  /// only source of cards in the game.
+  bool chooseIslandBonus(String groupId, BonusChoice choice) {
+    if (phase != GamePhase.reinforce) return false;
+    if (!pendingIslandBonusGroupIds.remove(groupId)) return false;
+    final group = groupOf(groupId);
+    if (choice == BonusChoice.troops) {
+      reinforcementsRemaining += group.reinforcementBonus;
+      _addLog(
+        '${currentPlayer.name} أخذ زيادة ${group.nameAr} كاملة: '
+        '+${group.reinforcementBonus} جنود تعزيز.',
+      );
+    } else {
+      final cards = cardsForBonus(group.reinforcementBonus);
+      currentPlayer.cards += cards;
+      _addLog(
+        '${currentPlayer.name} أخذ زيادة ${group.nameAr} كاملة: '
+        '$cards بطاقة تعزيز (كل بطاقة = $troopsPerCard جنود لاحقًا).',
+      );
+    }
+    return true;
   }
 
   // --- Reinforce phase -----------------------------------------------------
 
   /// Spends [count] of the current player's cards for troops to place.
   bool spendCards(int count) {
-    if (phase != GamePhase.reinforce || count <= 0) return false;
+    if (phase != GamePhase.reinforce || hasPendingIslandBonus || count <= 0) {
+      return false;
+    }
     if (currentPlayer.cards < count) return false;
     currentPlayer.cards -= count;
     reinforcementsRemaining += count * troopsPerCard;
@@ -269,7 +342,7 @@ class GameEngine {
   }
 
   bool placeReinforcement(String territoryId, int count) {
-    if (phase != GamePhase.reinforce) return false;
+    if (phase != GamePhase.reinforce || hasPendingIslandBonus) return false;
     final state = territories[territoryId];
     if (state == null || state.ownerId != currentPlayer.id) return false;
     if (count <= 0 || count > reinforcementsRemaining) return false;
@@ -286,7 +359,7 @@ class GameEngine {
 
   /// Skips placing any remaining reinforcements (they are lost).
   void finishReinforcing() {
-    if (phase == GamePhase.reinforce) {
+    if (phase == GamePhase.reinforce && !hasPendingIslandBonus) {
       reinforcementsRemaining = 0;
       phase = GamePhase.attack;
     }
@@ -295,7 +368,7 @@ class GameEngine {
   // --- Attack phase --------------------------------------------------------
 
   bool canAttack(String fromId, String toId) {
-    if (phase != GamePhase.attack || hasPendingCapture) return false;
+    if (phase != GamePhase.attack) return false;
     final from = territories[fromId];
     final to = territories[toId];
     if (from == null || to == null) return false;
@@ -340,13 +413,10 @@ class GameEngine {
       final previousOwner = to.ownerId;
       to.ownerId = currentPlayer.id;
       to.troops = sent - defenders;
-      pendingBonusTerritoryId = toId;
-      pendingMoveFromId = null;
-      pendingMoveToId = null;
       if (currentPlayer.isHuman) humanCaptures++;
       _addLog(
         '${currentPlayer.name} هاجم ${defOf(toId).nameAr} بـ$sent ضد '
-        '$defenders واحتلها (مكافأة +${defOf(toId).captureBonus})!',
+        '$defenders واحتلها!',
       );
       if (!isAlive(previousOwner)) {
         _addLog('خرج ${players[previousOwner].name} من اللعبة.');
@@ -362,6 +432,7 @@ class GameEngine {
         '${defOf(fromId).nameAr} بـ$sent ضد $defenders وصُدّ الهجوم.',
       );
     }
+    if (captured) _checkGameEnd();
     return AttackResult(
       fromId: fromId,
       toId: toId,
@@ -373,33 +444,8 @@ class GameEngine {
     );
   }
 
-  /// Resolves the one-time capture bonus. Granted on every capture,
-  /// including re-capturing a territory that was lost earlier.
-  bool chooseCaptureBonus(BonusChoice choice) {
-    final territoryId = pendingBonusTerritoryId;
-    if (territoryId == null) return false;
-    final bonus = defOf(territoryId).captureBonus;
-    if (choice == BonusChoice.troops) {
-      territories[territoryId]!.troops += bonus;
-      _addLog(
-        '${currentPlayer.name} أخذ مكافأة ${defOf(territoryId).nameAr}: '
-        '+$bonus جنود فيها.',
-      );
-    } else {
-      final cards = cardsForBonus(bonus);
-      currentPlayer.cards += cards;
-      _addLog(
-        '${currentPlayer.name} أخذ مكافأة ${defOf(territoryId).nameAr}: '
-        '$cards بطاقة تعزيز (كل بطاقة = $troopsPerCard جنود لاحقًا).',
-      );
-    }
-    pendingBonusTerritoryId = null;
-    _checkGameEnd();
-    return true;
-  }
-
   void finishAttacking() {
-    if (phase == GamePhase.attack && !hasPendingCapture) {
+    if (phase == GamePhase.attack) {
       phase = GamePhase.fortify;
     }
   }
@@ -494,7 +540,7 @@ class GameEngine {
   }
 
   void endTurn() {
-    if (phase == GamePhase.finished || hasPendingCapture) return;
+    if (phase == GamePhase.finished || hasPendingIslandBonus) return;
     if (_checkGameEnd()) return;
     var next = currentPlayerIndex;
     do {
@@ -524,8 +570,53 @@ class GameEngine {
   // --- AI ------------------------------------------------------------------
   // The UI calls these step by step with delays so the player can follow.
 
+  /// Value of attacking [toId] for [playerId] under island income:
+  /// completing an island is worth its whole per-round bonus, and
+  /// near-complete islands are worth pressing toward.
+  double _islandAttackValue(String toId, int playerId) {
+    final group = groupOf(defOf(toId).groupId);
+    final missing = territoryDefs
+        .where((d) => d.groupId == group.id)
+        .where((d) => territories[d.id]!.ownerId != playerId)
+        .length;
+    if (missing == 1) return group.reinforcementBonus * 3.0;
+    if (missing == 2) return group.reinforcementBonus * 1.2;
+    if (missing == 3) return group.reinforcementBonus * 0.5;
+    return 0;
+  }
+
+  /// Value of reinforcing [id]: defending a complete island's
+  /// entrances protects its per-round bonus.
+  double _islandDefenseValue(String id, int playerId) {
+    final group = groupOf(defOf(id).groupId);
+    if (!ownsWholeIsland(playerId, group.id)) return 0;
+    final isEntrance = TerritoryGeometry.instance.adjacency[id]!.any(
+      (n) => defOf(n).groupId != group.id,
+    );
+    return isEntrance ? group.reinforcementBonus * 0.8 : 0;
+  }
+
   void aiReinforce() {
     final player = currentPlayer;
+    // Island bonuses first: take cards only when the island is not
+    // in immediate danger and the AI is strong enough to wait;
+    // otherwise take the troops now to defend/attack.
+    for (final groupId in List.of(pendingIslandBonusGroupIds)) {
+      final group = groupOf(groupId);
+      final entryThreat = territoryDefs
+          .where((d) => d.groupId == groupId)
+          .expand((d) => TerritoryGeometry.instance.adjacency[d.id]!)
+          .where((n) => territories[n]!.ownerId != player.id)
+          .fold(0, (sum, n) => sum + territories[n]!.troops);
+      final takeCards =
+          difficulty != Difficulty.easy &&
+          group.reinforcementBonus >= 10 &&
+          entryThreat <= 8;
+      chooseIslandBonus(
+        groupId,
+        takeCards ? BonusChoice.cards : BonusChoice.troops,
+      );
+    }
     final spendThreshold = difficulty == Difficulty.easy ? 3 : 1;
     if (player.cards >= spendThreshold) {
       spendCards(
@@ -559,7 +650,7 @@ class GameEngine {
           if (enemyTroops == 0) continue;
           final score =
               enemyTroops * 1.0 +
-              defOf(id).captureBonus * 0.6 -
+              _islandDefenseValue(id, player.id) -
               territories[id]!.troops * 0.8 +
               (weakestNeighbor <= 2 ? 3 : 0);
           if (score > bestScore) {
@@ -575,7 +666,8 @@ class GameEngine {
     }
   }
 
-  /// Performs one AI attack (including the bonus choice).
+  /// Performs one AI attack. Capturing grants nothing by itself;
+  /// income comes only from whole islands at the next round.
   /// Returns the attack result for animation, or null when the AI
   /// decides to stop attacking. Combat is deterministic, so the AI only
   /// attacks when it can actually win, with a safety margin by difficulty.
@@ -614,12 +706,13 @@ class GameEngine {
           Difficulty.medium => 1,
           Difficulty.hard => 0,
         };
+        final islandValue = _islandAttackValue(toId, currentPlayer.id);
         if (remaining <= margin &&
-            !(difficulty == Difficulty.hard && defOf(toId).captureBonus >= 6)) {
+            !(difficulty == Difficulty.hard && islandValue >= 20)) {
           continue;
         }
         var score =
-            defOf(toId).captureBonus * 2.0 +
+            islandValue +
             remaining * 1.0 -
             (send == full ? 2.0 : 0.0) +
             _random.nextDouble() * (difficulty == Difficulty.easy ? 8 : 2);
@@ -633,20 +726,7 @@ class GameEngine {
     }
     if (bestFrom == null || bestTo == null) return null;
 
-    final result = attack(bestFrom, bestTo, bestSend);
-    if (result == null) return null;
-    if (result.captured) {
-      final bonus = defOf(bestTo).captureBonus;
-      // Take cards for big bonuses when the new territory is not in
-      // immediate danger; otherwise take the troops on the spot.
-      final enemyAround = TerritoryGeometry.instance.adjacency[bestTo]!
-          .where((n) => territories[n]!.ownerId != currentPlayer.id)
-          .fold(0, (sum, n) => sum + territories[n]!.troops);
-      final takeCards =
-          bonus >= 6 && enemyAround <= 6 && difficulty != Difficulty.easy;
-      chooseCaptureBonus(takeCards ? BonusChoice.cards : BonusChoice.troops);
-    }
-    return result;
+    return attack(bestFrom, bestTo, bestSend);
   }
 
   /// AI fortification under exactly the human rule: any destination
@@ -691,8 +771,8 @@ class GameEngine {
   // --- Persistence ---------------------------------------------------------
 
   Map<String, dynamic> toJson() => {
-    'version': 5,
-    'mapVersion': 7,
+    'version': 6,
+    'mapVersion': 8,
     'players': players.map((p) => p.toJson()).toList(),
     'territories': {
       for (final e in territories.entries) e.key: e.value.toJson(),
@@ -702,7 +782,7 @@ class GameEngine {
     'turnNumber': turnNumber,
     'phase': phase.name,
     'reinforcementsRemaining': reinforcementsRemaining,
-    'pendingBonusTerritoryId': pendingBonusTerritoryId,
+    'pendingIslandBonusGroupIds': pendingIslandBonusGroupIds,
     'pendingMoveFromId': pendingMoveFromId,
     'pendingMoveToId': pendingMoveToId,
     'pendingMoveMin': pendingMoveMin,
@@ -721,7 +801,7 @@ class GameEngine {
     final savedTerritories = (json['territories'] as Map<String, dynamic>).keys
         .toSet();
     final currentIds = territoryDefs.map((d) => d.id).toSet();
-    if (json['mapVersion'] != 7 ||
+    if (json['mapVersion'] != 8 ||
         savedTerritories.length != currentIds.length ||
         !savedTerritories.containsAll(currentIds)) {
       throw const FormatException('Incompatible saved game (old map)');
@@ -741,7 +821,9 @@ class GameEngine {
     engine.turnNumber = json['turnNumber'] as int;
     engine.phase = GamePhase.values.byName(json['phase'] as String);
     engine.reinforcementsRemaining = json['reinforcementsRemaining'] as int;
-    engine.pendingBonusTerritoryId = json['pendingBonusTerritoryId'] as String?;
+    engine.pendingIslandBonusGroupIds.addAll(
+      (json['pendingIslandBonusGroupIds'] as List? ?? []).cast<String>(),
+    );
     engine.pendingMoveFromId = null;
     engine.pendingMoveToId = null;
     engine.pendingMoveMin = json['pendingMoveMin'] as int? ?? 1;

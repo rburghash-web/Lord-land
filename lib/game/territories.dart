@@ -30,6 +30,7 @@ class IslandGroup {
     required this.coastProfile,
     required this.rotationDegrees,
     required this.shapePower,
+    required this.reinforcementBonus,
   });
   final String id;
   final String nameAr;
@@ -55,6 +56,11 @@ class IslandGroup {
   /// long and pinched, some broad and boxy, none share a template.
   final double rotationDegrees;
   final double shapePower;
+
+  /// Troops (or cards instead) granted every round to the player who
+  /// owns this whole island at the start of their turn. Values are
+  /// the owner's specified distribution, shown as a badge on the map.
+  final int reinforcementBonus;
 }
 
 /// World size of the v5 map. Much larger than v4 (196x180) so islands
@@ -92,6 +98,7 @@ const List<IslandGroup> islandGroups = [
     ],
     rotationDegrees: -16,
     shapePower: 1.18,
+    reinforcementBonus: 12,
   ),
   IslandGroup(
     id: 'north',
@@ -121,6 +128,7 @@ const List<IslandGroup> islandGroups = [
     ],
     rotationDegrees: 5,
     shapePower: 0.78,
+    reinforcementBonus: 10,
   ),
   IslandGroup(
     id: 'hail_qassim',
@@ -150,6 +158,7 @@ const List<IslandGroup> islandGroups = [
     ],
     rotationDegrees: -7,
     shapePower: 0.92,
+    reinforcementBonus: 13,
   ),
   IslandGroup(
     id: 'madinah',
@@ -179,6 +188,7 @@ const List<IslandGroup> islandGroups = [
     ],
     rotationDegrees: 11,
     shapePower: 1.28,
+    reinforcementBonus: 8,
   ),
   IslandGroup(
     id: 'makkah',
@@ -208,6 +218,7 @@ const List<IslandGroup> islandGroups = [
     ],
     rotationDegrees: -13,
     shapePower: 1.05,
+    reinforcementBonus: 11,
   ),
   IslandGroup(
     id: 'riyadh',
@@ -237,6 +248,7 @@ const List<IslandGroup> islandGroups = [
     ],
     rotationDegrees: 7,
     shapePower: 0.84,
+    reinforcementBonus: 16,
   ),
   IslandGroup(
     id: 'eastern',
@@ -266,6 +278,7 @@ const List<IslandGroup> islandGroups = [
     ],
     rotationDegrees: -5,
     shapePower: 1.22,
+    reinforcementBonus: 18,
   ),
   IslandGroup(
     id: 'south',
@@ -295,6 +308,7 @@ const List<IslandGroup> islandGroups = [
     ],
     rotationDegrees: 3,
     shapePower: 0.74,
+    reinforcementBonus: 9,
   ),
 ];
 
@@ -309,7 +323,6 @@ class TerritoryDef {
     required this.groupId,
     required this.x,
     required this.y,
-    required this.captureBonus,
   });
 
   final String id;
@@ -326,65 +339,24 @@ class TerritoryDef {
   final double x;
   final double y;
 
-  /// One-time reward granted every time this territory is captured.
-  /// Riyadh is +10 and Diriyah +3, as specified by the game's owner;
-  /// the rest are balanced around them.
-  final int captureBonus;
-
   MapPoint get seed => MapPoint(x, y);
 }
 
 /// The 54 territories of the v5 map, grouped into 8 landmasses.
 const List<TerritoryDef> territoryDefs = [
   // --- جزيرة تبوك ---
-  TerritoryDef(
-    id: 'haql',
-    nameAr: 'حقل',
-    groupId: 'tabuk',
-    x: 26.7,
-    y: 29.0,
-    captureBonus: 2,
-  ),
-  TerritoryDef(
-    id: 'tabuk',
-    nameAr: 'تبوك',
-    groupId: 'tabuk',
-    x: 48.0,
-    y: 31.4,
-    captureBonus: 5,
-  ),
-  TerritoryDef(
-    id: 'duba',
-    nameAr: 'ضباء',
-    groupId: 'tabuk',
-    x: 29.5,
-    y: 47.9,
-    captureBonus: 3,
-  ),
+  TerritoryDef(id: 'haql', nameAr: 'حقل', groupId: 'tabuk', x: 26.7, y: 29.0),
+  TerritoryDef(id: 'tabuk', nameAr: 'تبوك', groupId: 'tabuk', x: 48.0, y: 31.4),
+  TerritoryDef(id: 'duba', nameAr: 'ضباء', groupId: 'tabuk', x: 29.5, y: 47.9),
   TerritoryDef(
     id: 'tayma',
     nameAr: 'تيماء',
     groupId: 'tabuk',
     x: 61.4,
     y: 45.5,
-    captureBonus: 3,
   ),
-  TerritoryDef(
-    id: 'wajh',
-    nameAr: 'الوجه',
-    groupId: 'tabuk',
-    x: 37.4,
-    y: 59.7,
-    captureBonus: 3,
-  ),
-  TerritoryDef(
-    id: 'umluj',
-    nameAr: 'أملج',
-    groupId: 'tabuk',
-    x: 58.6,
-    y: 59.7,
-    captureBonus: 3,
-  ),
+  TerritoryDef(id: 'wajh', nameAr: 'الوجه', groupId: 'tabuk', x: 37.4, y: 59.7),
+  TerritoryDef(id: 'umluj', nameAr: 'أملج', groupId: 'tabuk', x: 58.6, y: 59.7),
   // --- جزيرة الشمال ---
   TerritoryDef(
     id: 'qurayyat',
@@ -392,7 +364,6 @@ const List<TerritoryDef> territoryDefs = [
     groupId: 'north',
     x: 125.8,
     y: 25.6,
-    captureBonus: 3,
   ),
   TerritoryDef(
     id: 'turayf',
@@ -400,23 +371,14 @@ const List<TerritoryDef> territoryDefs = [
     groupId: 'north',
     x: 152.0,
     y: 23.2,
-    captureBonus: 3,
   ),
-  TerritoryDef(
-    id: 'arar',
-    nameAr: 'عرعر',
-    groupId: 'north',
-    x: 175.3,
-    y: 30.1,
-    captureBonus: 4,
-  ),
+  TerritoryDef(id: 'arar', nameAr: 'عرعر', groupId: 'north', x: 175.3, y: 30.1),
   TerritoryDef(
     id: 'sakaka',
     nameAr: 'سكاكا',
     groupId: 'north',
     x: 134.5,
     y: 41.9,
-    captureBonus: 4,
   ),
   TerritoryDef(
     id: 'domat',
@@ -424,7 +386,6 @@ const List<TerritoryDef> territoryDefs = [
     groupId: 'north',
     x: 157.8,
     y: 43.1,
-    captureBonus: 3,
   ),
   TerritoryDef(
     id: 'rafha',
@@ -432,7 +393,6 @@ const List<TerritoryDef> territoryDefs = [
     groupId: 'north',
     x: 178.2,
     y: 46.4,
-    captureBonus: 3,
   ),
   // --- جزيرة حائل والقصيم ---
   TerritoryDef(
@@ -441,7 +401,6 @@ const List<TerritoryDef> territoryDefs = [
     groupId: 'hail_qassim',
     x: 114.5,
     y: 98.4,
-    captureBonus: 5,
   ),
   TerritoryDef(
     id: 'baqaa',
@@ -449,7 +408,6 @@ const List<TerritoryDef> territoryDefs = [
     groupId: 'hail_qassim',
     x: 138.0,
     y: 95.6,
-    captureBonus: 3,
   ),
   TerritoryDef(
     id: 'zulfi',
@@ -457,7 +415,6 @@ const List<TerritoryDef> territoryDefs = [
     groupId: 'hail_qassim',
     x: 161.5,
     y: 103.8,
-    captureBonus: 3,
   ),
   TerritoryDef(
     id: 'buraydah',
@@ -465,7 +422,6 @@ const List<TerritoryDef> territoryDefs = [
     groupId: 'hail_qassim',
     x: 145.8,
     y: 114.8,
-    captureBonus: 5,
   ),
   TerritoryDef(
     id: 'unaizah',
@@ -473,7 +429,6 @@ const List<TerritoryDef> territoryDefs = [
     groupId: 'hail_qassim',
     x: 124.9,
     y: 117.4,
-    captureBonus: 4,
   ),
   TerritoryDef(
     id: 'rass',
@@ -481,7 +436,6 @@ const List<TerritoryDef> territoryDefs = [
     groupId: 'hail_qassim',
     x: 109.2,
     y: 123.0,
-    captureBonus: 3,
   ),
   TerritoryDef(
     id: 'majmaah',
@@ -489,7 +443,6 @@ const List<TerritoryDef> territoryDefs = [
     groupId: 'hail_qassim',
     x: 161.5,
     y: 125.6,
-    captureBonus: 3,
   ),
   // --- جزيرة المدينة ---
   TerritoryDef(
@@ -498,7 +451,6 @@ const List<TerritoryDef> territoryDefs = [
     groupId: 'madinah',
     x: 32.0,
     y: 113.3,
-    captureBonus: 4,
   ),
   TerritoryDef(
     id: 'khaybar',
@@ -506,7 +458,6 @@ const List<TerritoryDef> territoryDefs = [
     groupId: 'madinah',
     x: 55.0,
     y: 111.8,
-    captureBonus: 3,
   ),
   TerritoryDef(
     id: 'yanbu',
@@ -514,7 +465,6 @@ const List<TerritoryDef> territoryDefs = [
     groupId: 'madinah',
     x: 26.8,
     y: 135.0,
-    captureBonus: 4,
   ),
   TerritoryDef(
     id: 'madinah',
@@ -522,7 +472,6 @@ const List<TerritoryDef> territoryDefs = [
     groupId: 'madinah',
     x: 47.2,
     y: 135.0,
-    captureBonus: 7,
   ),
   TerritoryDef(
     id: 'hinakiyah',
@@ -530,7 +479,6 @@ const List<TerritoryDef> territoryDefs = [
     groupId: 'madinah',
     x: 65.2,
     y: 132.0,
-    captureBonus: 3,
   ),
   TerritoryDef(
     id: 'badr',
@@ -538,7 +486,6 @@ const List<TerritoryDef> territoryDefs = [
     groupId: 'madinah',
     x: 34.4,
     y: 153.7,
-    captureBonus: 3,
   ),
   // --- جزيرة مكة ---
   TerritoryDef(
@@ -547,7 +494,6 @@ const List<TerritoryDef> territoryDefs = [
     groupId: 'makkah',
     x: 37.0,
     y: 210.6,
-    captureBonus: 3,
   ),
   TerritoryDef(
     id: 'jeddah',
@@ -555,7 +501,6 @@ const List<TerritoryDef> territoryDefs = [
     groupId: 'makkah',
     x: 56.4,
     y: 213.2,
-    captureBonus: 7,
   ),
   TerritoryDef(
     id: 'makkah',
@@ -563,7 +508,6 @@ const List<TerritoryDef> territoryDefs = [
     groupId: 'makkah',
     x: 75.9,
     y: 207.8,
-    captureBonus: 8,
   ),
   TerritoryDef(
     id: 'taif',
@@ -571,7 +515,6 @@ const List<TerritoryDef> territoryDefs = [
     groupId: 'makkah',
     x: 89.7,
     y: 224.0,
-    captureBonus: 5,
   ),
   TerritoryDef(
     id: 'lith',
@@ -579,7 +522,6 @@ const List<TerritoryDef> territoryDefs = [
     groupId: 'makkah',
     x: 45.3,
     y: 237.4,
-    captureBonus: 3,
   ),
   TerritoryDef(
     id: 'qunfudhah',
@@ -587,7 +529,6 @@ const List<TerritoryDef> territoryDefs = [
     groupId: 'makkah',
     x: 70.3,
     y: 238.8,
-    captureBonus: 3,
   ),
   // --- جزيرة الرياض ---
   TerritoryDef(
@@ -596,7 +537,6 @@ const List<TerritoryDef> territoryDefs = [
     groupId: 'riyadh',
     x: 188.6,
     y: 163.6,
-    captureBonus: 3,
   ),
   TerritoryDef(
     id: 'afif',
@@ -604,7 +544,6 @@ const List<TerritoryDef> territoryDefs = [
     groupId: 'riyadh',
     x: 185.8,
     y: 180.0,
-    captureBonus: 2,
   ),
   TerritoryDef(
     id: 'shaqra',
@@ -612,7 +551,6 @@ const List<TerritoryDef> territoryDefs = [
     groupId: 'riyadh',
     x: 205.6,
     y: 160.7,
-    captureBonus: 3,
   ),
   TerritoryDef(
     id: 'diriyah',
@@ -620,7 +558,6 @@ const List<TerritoryDef> territoryDefs = [
     groupId: 'riyadh',
     x: 222.4,
     y: 169.0,
-    captureBonus: 3,
   ),
   TerritoryDef(
     id: 'riyadh',
@@ -628,7 +565,6 @@ const List<TerritoryDef> territoryDefs = [
     groupId: 'riyadh',
     x: 239.4,
     y: 180.0,
-    captureBonus: 10,
   ),
   TerritoryDef(
     id: 'kharj',
@@ -636,7 +572,6 @@ const List<TerritoryDef> territoryDefs = [
     groupId: 'riyadh',
     x: 228.1,
     y: 196.4,
-    captureBonus: 4,
   ),
   TerritoryDef(
     id: 'aflaj',
@@ -644,7 +579,6 @@ const List<TerritoryDef> territoryDefs = [
     groupId: 'riyadh',
     x: 205.6,
     y: 199.3,
-    captureBonus: 3,
   ),
   TerritoryDef(
     id: 'wadi_dawasir',
@@ -652,7 +586,6 @@ const List<TerritoryDef> territoryDefs = [
     groupId: 'riyadh',
     x: 183.0,
     y: 193.8,
-    captureBonus: 3,
   ),
   // --- جزيرة الشرقية ---
   TerritoryDef(
@@ -661,7 +594,6 @@ const List<TerritoryDef> territoryDefs = [
     groupId: 'eastern',
     x: 275.4,
     y: 64.3,
-    captureBonus: 4,
   ),
   TerritoryDef(
     id: 'khafji',
@@ -669,7 +601,6 @@ const List<TerritoryDef> territoryDefs = [
     groupId: 'eastern',
     x: 298.0,
     y: 61.4,
-    captureBonus: 3,
   ),
   TerritoryDef(
     id: 'jubail',
@@ -677,7 +608,6 @@ const List<TerritoryDef> territoryDefs = [
     groupId: 'eastern',
     x: 303.1,
     y: 85.2,
-    captureBonus: 4,
   ),
   TerritoryDef(
     id: 'dammam',
@@ -685,7 +615,6 @@ const List<TerritoryDef> territoryDefs = [
     groupId: 'eastern',
     x: 288.0,
     y: 99.9,
-    captureBonus: 6,
   ),
   TerritoryDef(
     id: 'ahsa',
@@ -693,7 +622,6 @@ const List<TerritoryDef> territoryDefs = [
     groupId: 'eastern',
     x: 275.4,
     y: 117.8,
-    captureBonus: 5,
   ),
   TerritoryDef(
     id: 'salwa',
@@ -701,7 +629,6 @@ const List<TerritoryDef> territoryDefs = [
     groupId: 'eastern',
     x: 300.6,
     y: 120.7,
-    captureBonus: 2,
   ),
   TerritoryDef(
     id: 'yabrin',
@@ -709,7 +636,6 @@ const List<TerritoryDef> territoryDefs = [
     groupId: 'eastern',
     x: 278.0,
     y: 129.7,
-    captureBonus: 2,
   ),
   // --- جزيرة الجنوب ---
   TerritoryDef(
@@ -718,7 +644,6 @@ const List<TerritoryDef> territoryDefs = [
     groupId: 'south',
     x: 141.9,
     y: 252.7,
-    captureBonus: 3,
   ),
   TerritoryDef(
     id: 'bisha',
@@ -726,7 +651,6 @@ const List<TerritoryDef> territoryDefs = [
     groupId: 'south',
     x: 159.9,
     y: 261.1,
-    captureBonus: 3,
   ),
   TerritoryDef(
     id: 'abha',
@@ -734,7 +658,6 @@ const List<TerritoryDef> territoryDefs = [
     groupId: 'south',
     x: 147.8,
     y: 275.3,
-    captureBonus: 5,
   ),
   TerritoryDef(
     id: 'khamis',
@@ -742,7 +665,6 @@ const List<TerritoryDef> territoryDefs = [
     groupId: 'south',
     x: 171.9,
     y: 272.6,
-    captureBonus: 4,
   ),
   TerritoryDef(
     id: 'jazan',
@@ -750,7 +672,6 @@ const List<TerritoryDef> territoryDefs = [
     groupId: 'south',
     x: 135.8,
     y: 269.7,
-    captureBonus: 4,
   ),
   TerritoryDef(
     id: 'najran',
@@ -758,7 +679,6 @@ const List<TerritoryDef> territoryDefs = [
     groupId: 'south',
     x: 196.1,
     y: 266.9,
-    captureBonus: 4,
   ),
   TerritoryDef(
     id: 'sharurah',
@@ -766,7 +686,6 @@ const List<TerritoryDef> territoryDefs = [
     groupId: 'south',
     x: 211.2,
     y: 255.4,
-    captureBonus: 3,
   ),
   TerritoryDef(
     id: 'empty_quarter',
@@ -774,7 +693,6 @@ const List<TerritoryDef> territoryDefs = [
     groupId: 'south',
     x: 208.2,
     y: 276.7,
-    captureBonus: 2,
   ),
 ];
 
