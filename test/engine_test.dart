@@ -87,12 +87,14 @@ void main() {
       expect(visited.length, territoryDefs.length);
     });
 
-    test('Riyadh borders Diriyah and has a sea route from Jeddah', () {
+    test('Riyadh borders Diriyah and has a sea route from Yabrin', () {
       final geometry = TerritoryGeometry.instance;
       expect(geometry.areAdjacent('riyadh', 'diriyah'), isTrue);
-      expect(geometry.areAdjacent('jeddah', 'riyadh'), isTrue);
-      expect(geometry.isSeaRoute('jeddah', 'riyadh'), isTrue);
-      expect(seaRoutes.length, greaterThanOrEqualTo(6));
+      expect(geometry.areAdjacent('yabrin', 'riyadh'), isTrue);
+      expect(geometry.isSeaRoute('yabrin', 'riyadh'), isTrue);
+      // The old long Jeddah-Riyadh crossing is gone.
+      expect(geometry.areAdjacent('jeddah', 'riyadh'), isFalse);
+      expect(seaRoutes.length, 8);
     });
 
     test('territories form 8 landmasses with their own sub-territories', () {
@@ -156,8 +158,8 @@ void main() {
           expect(best, greaterThan(10.0), reason: '${a.id} vs ${b.id}');
         }
       }
-      // Jeddah to Riyadh crosses sea; Riyadh to Diriyah does not.
-      expect(geometry.crossesSea('jeddah', 'riyadh'), isTrue);
+      // Yabrin to Riyadh crosses sea; Riyadh to Diriyah does not.
+      expect(geometry.crossesSea('yabrin', 'riyadh'), isTrue);
       expect(geometry.crossesSea('riyadh', 'diriyah'), isFalse);
     });
     test('visible shared borders are always attackable (Yanbu-AlUla)', () {
@@ -230,14 +232,40 @@ void main() {
         }
       }
       expect(crossIslandLinks, seaRoutes.length * 2);
-      // Jeddah to Riyadh remains an entrance route.
-      expect(geometry.isSeaRoute('jeddah', 'riyadh'), isTrue);
-      expect(entrances['riyadh'], {'riyadh', 'kharj'});
-      expect(entrances['makkah'], {'jeddah', 'qunfudhah'});
+      // The ring joins geographic neighbours only, in this order.
+      expect(islandLinks, [
+        ('tabuk', 'north'),
+        ('north', 'eastern'),
+        ('eastern', 'riyadh'),
+        ('riyadh', 'south'),
+        ('south', 'makkah'),
+        ('makkah', 'madinah'),
+        ('madinah', 'hail_qassim'),
+        ('hail_qassim', 'tabuk'),
+      ]);
+      // Every route is a short hop between neighbouring islands,
+      // never a long crossing of the whole map.
+      final seedOf = {for (final d in territoryDefs) d.id: d.seed};
+      for (final (a, b) in seaRoutes) {
+        expect(
+          seedOf[a]!.distanceTo(seedOf[b]!),
+          lessThan(105),
+          reason: 'route $a-$b is too long',
+        );
+      }
+      // Exact entrances of every island in the neighbour ring.
+      expect(entrances['tabuk'], {'tayma', 'umluj'});
+      expect(entrances['north'], {'qurayyat', 'rafha'});
+      expect(entrances['eastern'], {'hafar', 'yabrin'});
+      expect(entrances['riyadh'], {'riyadh', 'aflaj'});
+      expect(entrances['south'], {'sharurah', 'baha'});
+      expect(entrances['makkah'], {'taif', 'rabigh'});
+      expect(entrances['madinah'], {'badr', 'hinakiyah'});
+      expect(entrances['hail_qassim'], {'rass', 'hail'});
     });
 
     test('attacking through an entrance: higher captures, lower repelled', () {
-      // Eastern island entrances are Hafr Al-Batin and Al-Ahsa only;
+      // Eastern island entrances are Hafr Al-Batin and Yabrin only;
       // from Rafha (North island) only Hafr Al-Batin can be attacked.
       final engine = controlledGame(
         humanTerritories: {'rafha': 10},
@@ -457,10 +485,10 @@ void main() {
       expect(engine.canAttack('riyadh', 'tabuk'), isFalse);
       expect(engine.canAttack('riyadh', 'diriyah'), isFalse);
       expect(engine.attack('riyadh', 'tabuk', 3), isNull);
-      // But the Jeddah sea route reaches Riyadh.
-      expect(engine.canAttack('jeddah', 'riyadh'), isFalse); // not owned
-      final sea = controlledGame(humanTerritories: {'jeddah': 10});
-      expect(sea.canAttack('jeddah', 'riyadh'), isTrue);
+      // But the Yabrin sea route reaches Riyadh.
+      expect(engine.canAttack('yabrin', 'riyadh'), isFalse); // not owned
+      final sea = controlledGame(humanTerritories: {'yabrin': 10});
+      expect(sea.canAttack('yabrin', 'riyadh'), isTrue);
     });
 
     test('fortify needs a connected path of own territories', () {
@@ -474,18 +502,18 @@ void main() {
       expect(sameIsland.fortify('yanbu', 'khaybar', 5), isFalse);
       expect(sameIsland.fortifyDestinations('yanbu'), isEmpty);
 
-      // Between islands with an owned entrance path: AlUla-AlWajh is
-      // Madinah island's entrance to Tabuk island.
+      // Between islands with an owned entrance path: Tayma-Qurayyat
+      // is Tabuk island's entrance to the North island.
       final gated = controlledGame(
-        humanTerritories: {'ula': 10, 'wajh': 2, 'tabuk': 2},
+        humanTerritories: {'tayma': 10, 'qurayyat': 2, 'turayf': 2},
       );
       gated.phase = GamePhase.fortify;
-      expect(gated.canFortify('ula', 'wajh'), isTrue);
-      expect(gated.canFortify('ula', 'tabuk'), isTrue);
-      expect(gated.fortifyDestinations('ula'), {'wajh', 'tabuk'});
-      expect(gated.fortify('ula', 'tabuk', 5), isTrue);
-      expect(gated.territories['tabuk']!.troops, 7);
-      expect(gated.territories['ula']!.troops, 5);
+      expect(gated.canFortify('tayma', 'qurayyat'), isTrue);
+      expect(gated.canFortify('tayma', 'turayf'), isTrue);
+      expect(gated.fortifyDestinations('tayma'), {'qurayyat', 'turayf'});
+      expect(gated.fortify('tayma', 'turayf', 5), isTrue);
+      expect(gated.territories['turayf']!.troops, 7);
+      expect(gated.territories['tayma']!.troops, 5);
 
       // Between islands without an owned path: Yanbu and Rabigh are
       // both owned, but every route between them crosses enemy land.
@@ -643,12 +671,12 @@ void main() {
       expect(engine.territories['diriyah']!.troops, 1);
     });
 
-    test('sea route attack from Jeddah can capture Riyadh', () {
+    test('sea route attack from Yabrin can capture Riyadh', () {
       final engine = controlledGame(
-        humanTerritories: {'jeddah': 20},
+        humanTerritories: {'yabrin': 20},
         enemyTroops: 5,
       );
-      final result = engine.attack('jeddah', 'riyadh', 19)!;
+      final result = engine.attack('yabrin', 'riyadh', 19)!;
       expect(result.captured, isTrue);
       expect(engine.territories['riyadh']!.troops, 14);
     });
@@ -717,7 +745,7 @@ void main() {
       final engine = controlledGame(humanTerritories: {'riyadh': 9});
       final json =
           jsonDecode(jsonEncode(engine.toJson())) as Map<String, dynamic>;
-      json['mapVersion'] = 5; // previous map
+      json['mapVersion'] = 6; // previous map
       expect(() => GameEngine.fromJson(json), throwsFormatException);
       json.remove('mapVersion'); // v1
       expect(() => GameEngine.fromJson(json), throwsFormatException);

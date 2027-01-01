@@ -778,37 +778,38 @@ const List<TerritoryDef> territoryDefs = [
   ),
 ];
 
-/// The eight islands form one ring: each island touches exactly two
-/// neighbouring islands, so a player who owns a whole island can only
-/// be attacked (or crossed) through its two external entrances.
-/// Ring order: Tabuk → North → Eastern → Riyadh → Makkah → South →
-/// Hail & Qassim → Madinah → back to Tabuk.
+/// The eight islands form one ring of geographic neighbours: each
+/// island touches exactly two nearby islands, so a player who owns a
+/// whole island can only be attacked (or crossed) through its two
+/// external entrances, and no sea route crosses the whole map.
+/// Ring order: Tabuk → North → Eastern → Riyadh → South → Makkah →
+/// Madinah → Hail & Qassim → back to Tabuk.
 const List<(String, String)> islandLinks = [
   ('tabuk', 'north'),
   ('north', 'eastern'),
   ('eastern', 'riyadh'),
-  ('riyadh', 'makkah'),
-  ('makkah', 'south'),
-  ('south', 'hail_qassim'),
-  ('hail_qassim', 'madinah'),
-  ('madinah', 'tabuk'),
+  ('riyadh', 'south'),
+  ('south', 'makkah'),
+  ('makkah', 'madinah'),
+  ('madinah', 'hail_qassim'),
+  ('hail_qassim', 'tabuk'),
 ];
 
-/// The only sea crossings in the game: exactly one route per island
-/// link, landing on a distinct entrance territory at each end. Every
-/// island therefore has exactly two external entrances in total, and
-/// there is no other way to attack or fortify between islands. The
-/// Jeddah ↔ Riyadh route requested by the game's owner is Riyadh
-/// island's western entrance; its other entrance is Al-Kharj.
+/// The only sea crossings in the game: exactly one short route per
+/// island link, landing on a distinct coastal entrance territory at
+/// each end, chosen as the closest practical pair between the two
+/// neighbouring islands. Every island therefore has exactly two
+/// external entrances in total, and there is no other way to attack
+/// or fortify between islands.
 const List<(String, String)> seaRoutes = [
-  ('tabuk', 'qurayyat'), // Tabuk island ↔ North island
+  ('tayma', 'qurayyat'), // Tabuk island ↔ North island
   ('rafha', 'hafar'), // North island ↔ Eastern island
-  ('ahsa', 'kharj'), // Eastern island ↔ Riyadh island
-  ('riyadh', 'jeddah'), // Riyadh island ↔ Makkah island
-  ('qunfudhah', 'jazan'), // Makkah island ↔ South island
-  ('baha', 'unaizah'), // South island ↔ Hail & Qassim island
-  ('rass', 'khaybar'), // Hail & Qassim island ↔ Madinah island
-  ('ula', 'wajh'), // Madinah island ↔ Tabuk island
+  ('yabrin', 'riyadh'), // Eastern island ↔ Riyadh island
+  ('aflaj', 'sharurah'), // Riyadh island ↔ South island
+  ('baha', 'taif'), // South island ↔ Makkah island
+  ('rabigh', 'badr'), // Makkah island ↔ Madinah island
+  ('hinakiyah', 'rass'), // Madinah island ↔ Hail & Qassim island
+  ('hail', 'umluj'), // Hail & Qassim island ↔ Tabuk island
 ];
 
 /// The two external entrance territories of each island, derived from
