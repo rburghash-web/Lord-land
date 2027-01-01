@@ -111,6 +111,12 @@ class _HomeScreenState extends State<HomeScreen> {
                     textAlign: TextAlign.center,
                     style: TextStyle(color: kSand, fontSize: 17),
                   ),
+                  const SizedBox(height: 6),
+                  const Text(
+                    'الإصدار 5.0.1 • كل المناطق تبدأ بجندي واحد',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(color: kSand, fontSize: 13),
+                  ),
                   const SizedBox(height: 36),
                   FilledButton.icon(
                     icon: const Icon(Icons.play_arrow),

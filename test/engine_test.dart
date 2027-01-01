@@ -292,24 +292,37 @@ void main() {
     });
 
     test('every territory in the world starts with exactly 1 troop', () {
-      for (final aiCount in [1, 4, 9]) {
-        final engine = GameEngine.newGame(
-          aiCount: aiCount,
-          difficulty: Difficulty.medium,
-          random: math.Random(aiCount),
-        );
-        for (final def in territoryDefs) {
-          expect(
-            engine.territories[def.id]!.troops,
-            1,
-            reason: '${def.id} with $aiCount AI',
+      // Every AI count and every difficulty: the whole map is 1s at
+      // creation, before anyone acts. Reinforcements for the first
+      // turn exist only as a pending pool, never auto-placed.
+      for (var aiCount = 1; aiCount <= 9; aiCount++) {
+        for (final difficulty in Difficulty.values) {
+          final engine = GameEngine.newGame(
+            aiCount: aiCount,
+            difficulty: difficulty,
+            random: math.Random(aiCount * 10 + difficulty.index),
           );
+          for (final def in territoryDefs) {
+            expect(
+              engine.territories[def.id]!.troops,
+              1,
+              reason: '${def.id} with $aiCount AI on $difficulty',
+            );
+          }
+          final total = engine.players.fold(
+            0,
+            (sum, p) => sum + engine.totalTroopsOf(p.id),
+          );
+          expect(total, territoryDefs.length);
+          // The human moves first and nothing has been placed yet.
+          expect(engine.isHumanTurn, isTrue);
+          expect(engine.phase, GamePhase.reinforce);
+          expect(engine.reinforcementsRemaining, greaterThan(0));
+          expect(engine.turnNumber, 1);
+          for (final player in engine.players) {
+            expect(player.cards, 0);
+          }
         }
-        final total = engine.players.fold(
-          0,
-          (sum, p) => sum + engine.totalTroopsOf(p.id),
-        );
-        expect(total, territoryDefs.length);
       }
     });
 
