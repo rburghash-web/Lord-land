@@ -402,7 +402,44 @@ class GameEngine {
 
   // --- Fortify phase -------------------------------------------------------
 
-  /// True if [toId] is reachable from [fromId] through own territories.
+  /// True when [toId] is connected to [fromId] by a path that stays
+  /// entirely within territories owned by [playerId] — land borders
+  /// inside an island and dashed sea gates between islands both count
+  /// as links, but every territory on the path must be theirs. Owning
+  /// two territories on the same island is not enough on its own.
+  bool isConnectedThroughOwn(String fromId, String toId, int playerId) {
+    if (territories[fromId]?.ownerId != playerId ||
+        territories[toId]?.ownerId != playerId) {
+      return false;
+    }
+    final visited = <String>{fromId};
+    final queue = <String>[fromId];
+    while (queue.isNotEmpty) {
+      final current = queue.removeLast();
+      if (current == toId) return true;
+      for (final neighbor in TerritoryGeometry.instance.adjacency[current]!) {
+        if (territories[neighbor]!.ownerId == playerId &&
+            visited.add(neighbor)) {
+          queue.add(neighbor);
+        }
+      }
+    }
+    return false;
+  }
+
+  /// Every territory troops may fortify into from [fromId] right now:
+  /// own territories connected through own land/sea-gate paths.
+  Set<String> fortifyDestinations(String fromId) {
+    if (phase != GamePhase.fortify) return const {};
+    return territoryDefs
+        .map((d) => d.id)
+        .where((id) => canFortify(fromId, id))
+        .toSet();
+  }
+
+  /// Fortification is allowed only along a connected path of own
+  /// territories (see [isConnectedThroughOwn]); there is no direct
+  /// island-to-island or same-island jump without that link.
   bool canFortify(String fromId, String toId) {
     if (phase != GamePhase.fortify || fromId == toId) return false;
     final from = territories[fromId];
@@ -413,19 +450,7 @@ class GameEngine {
         from.troops < 2) {
       return false;
     }
-    final visited = <String>{fromId};
-    final queue = <String>[fromId];
-    while (queue.isNotEmpty) {
-      final current = queue.removeLast();
-      if (current == toId) return true;
-      for (final neighbor in TerritoryGeometry.instance.adjacency[current]!) {
-        if (territories[neighbor]!.ownerId == currentPlayer.id &&
-            visited.add(neighbor)) {
-          queue.add(neighbor);
-        }
-      }
-    }
-    return false;
+    return isConnectedThroughOwn(fromId, toId, currentPlayer.id);
   }
 
   bool fortify(String fromId, String toId, int count) {
@@ -625,8 +650,8 @@ class GameEngine {
   // --- Persistence ---------------------------------------------------------
 
   Map<String, dynamic> toJson() => {
-    'version': 3,
-    'mapVersion': 3,
+    'version': 4,
+    'mapVersion': 4,
     'players': players.map((p) => p.toJson()).toList(),
     'territories': {
       for (final e in territories.entries) e.key: e.value.toJson(),
@@ -655,7 +680,7 @@ class GameEngine {
     final savedTerritories = (json['territories'] as Map<String, dynamic>).keys
         .toSet();
     final currentIds = territoryDefs.map((d) => d.id).toSet();
-    if (json['mapVersion'] != 3 ||
+    if (json['mapVersion'] != 4 ||
         savedTerritories.length != currentIds.length ||
         !savedTerritories.containsAll(currentIds)) {
       throw const FormatException('Incompatible saved game (old map)');

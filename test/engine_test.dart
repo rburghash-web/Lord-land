@@ -153,12 +153,90 @@ void main() {
               best = math.min(best, p.distanceTo(q));
             }
           }
-          expect(best, greaterThan(1.0), reason: '${a.id} vs ${b.id}');
+          expect(best, greaterThan(5.0), reason: '${a.id} vs ${b.id}');
         }
       }
       // Jeddah to Riyadh crosses sea; Riyadh to Diriyah does not.
       expect(geometry.crossesSea('jeddah', 'riyadh'), isTrue);
       expect(geometry.crossesSea('riyadh', 'diriyah'), isFalse);
+    });
+    test('visible shared borders are always attackable (Yanbu-AlUla)', () {
+      final geometry = TerritoryGeometry.instance;
+      // The reported v3 bug: Yanbu borders AlUla on the drawn map.
+      expect(geometry.sharedBorderBetween('yanbu', 'ula'), greaterThan(0.8));
+      expect(geometry.areAdjacent('yanbu', 'ula'), isTrue);
+      final engine = controlledGame(humanTerritories: {'yanbu': 6});
+      expect(engine.canAttack('yanbu', 'ula'), isTrue);
+      // Full audit: every meaningfully shared drawn border is an
+      // adjacency, and every same-island adjacency shares a border.
+      for (final a in territoryDefs) {
+        for (final b in territoryDefs) {
+          if (a.groupId != b.groupId || a.id == b.id) continue;
+          final shared = geometry.sharedBorderBetween(a.id, b.id);
+          if (shared > 0.8) {
+            expect(
+              geometry.areAdjacent(a.id, b.id),
+              isTrue,
+              reason: '${a.id}-${b.id} share $shared but are not adjacent',
+            );
+          }
+          if (geometry.areAdjacent(a.id, b.id)) {
+            expect(
+              shared,
+              greaterThan(0.8),
+              reason: '${a.id}-${b.id} adjacent without a visible border',
+            );
+          }
+        }
+      }
+    });
+
+    test('every neighbouring island pair has at least two sea gates', () {
+      final groupOf = {for (final d in territoryDefs) d.id: d.groupId};
+      for (final (a, b) in seaRoutes) {
+        expect(groupOf[a], isNot(groupOf[b]), reason: '$a-$b');
+        expect(
+          islandLinks.any(
+            (link) =>
+                (link.$1 == groupOf[a] && link.$2 == groupOf[b]) ||
+                (link.$1 == groupOf[b] && link.$2 == groupOf[a]),
+          ),
+          isTrue,
+          reason: 'route $a-$b is not a declared island link',
+        );
+      }
+      for (final (islandA, islandB) in islandLinks) {
+        final gates = seaRoutes.where((route) {
+          final groups = {groupOf[route.$1], groupOf[route.$2]};
+          return groups.contains(islandA) && groups.contains(islandB);
+        }).toList();
+        expect(
+          gates.length,
+          greaterThanOrEqualTo(2),
+          reason: '$islandA-$islandB gates',
+        );
+        // Distinct endpoint territories on each side.
+        final endsA = gates
+            .map((r) => groupOf[r.$1] == islandA ? r.$1 : r.$2)
+            .toSet();
+        final endsB = gates
+            .map((r) => groupOf[r.$1] == islandB ? r.$1 : r.$2)
+            .toSet();
+        expect(endsA.length, greaterThanOrEqualTo(2), reason: islandA);
+        expect(endsB.length, greaterThanOrEqualTo(2), reason: islandB);
+      }
+      // Jeddah to Riyadh remains a gate.
+      expect(TerritoryGeometry.instance.isSeaRoute('jeddah', 'riyadh'), isTrue);
+    });
+
+    test('each island has a distinct coast profile', () {
+      final profiles = islandGroups
+          .map((g) => g.coastProfile.join(','))
+          .toSet();
+      expect(profiles.length, islandGroups.length);
+      for (final group in islandGroups) {
+        expect(group.coastProfile.length, 16, reason: group.id);
+      }
     });
   });
 
@@ -282,19 +360,37 @@ void main() {
       expect(sea.canAttack('jeddah', 'riyadh'), isTrue);
     });
 
-    test('fortify moves troops through connected own territories', () {
-      final engine = controlledGame(
-        humanTerritories: {'riyadh': 10, 'diriyah': 2, 'majmaah': 2},
+    test('fortify needs a connected path of own territories', () {
+      // Same island, both owned, but no own path between them: the
+      // territories between Yanbu and Khaybar belong to the enemy.
+      final sameIsland = controlledGame(
+        humanTerritories: {'yanbu': 10, 'khaybar': 2},
       );
-      engine.phase = GamePhase.fortify;
-      // Riyadh -> Diriyah -> ... path exists only via own land; Majmaah
-      // borders Diriyah on this map, so the move is legal.
-      if (engine.canFortify('riyadh', 'majmaah')) {
-        expect(engine.fortify('riyadh', 'majmaah', 5), isTrue);
-        expect(engine.territories['majmaah']!.troops, 7);
-        expect(engine.territories['riyadh']!.troops, 5);
-      }
-      expect(engine.canFortify('riyadh', 'tabuk'), isFalse);
+      sameIsland.phase = GamePhase.fortify;
+      expect(sameIsland.canFortify('yanbu', 'khaybar'), isFalse);
+      expect(sameIsland.fortify('yanbu', 'khaybar', 5), isFalse);
+      expect(sameIsland.fortifyDestinations('yanbu'), isEmpty);
+
+      // Between islands with an owned sea-gate path: Yanbu-Jeddah.
+      final gated = controlledGame(
+        humanTerritories: {'yanbu': 10, 'jeddah': 2, 'makkah': 2},
+      );
+      gated.phase = GamePhase.fortify;
+      expect(gated.canFortify('yanbu', 'jeddah'), isTrue);
+      expect(gated.canFortify('yanbu', 'makkah'), isTrue);
+      expect(gated.fortifyDestinations('yanbu'), {'jeddah', 'makkah'});
+      expect(gated.fortify('yanbu', 'makkah', 5), isTrue);
+      expect(gated.territories['makkah']!.troops, 7);
+      expect(gated.territories['yanbu']!.troops, 5);
+
+      // Between islands without an owned path: Yanbu and Rabigh are
+      // both owned, but every route between them crosses enemy land.
+      final cutOff = controlledGame(
+        humanTerritories: {'yanbu': 10, 'rabigh': 2},
+      );
+      cutOff.phase = GamePhase.fortify;
+      expect(cutOff.canFortify('yanbu', 'rabigh'), isFalse);
+      expect(cutOff.canFortify('yanbu', 'tabuk'), isFalse);
     });
   });
 
@@ -422,7 +518,7 @@ void main() {
       final engine = controlledGame(humanTerritories: {'riyadh': 9});
       final json =
           jsonDecode(jsonEncode(engine.toJson())) as Map<String, dynamic>;
-      json['mapVersion'] = 2; // v2 island map
+      json['mapVersion'] = 3; // v3 landmass map
       expect(() => GameEngine.fromJson(json), throwsFormatException);
       json.remove('mapVersion'); // v1
       expect(() => GameEngine.fromJson(json), throwsFormatException);

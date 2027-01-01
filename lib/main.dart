@@ -95,11 +95,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 mainAxisAlignment: MainAxisAlignment.center,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  const Text(
-                    '⭐',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(fontSize: 44),
-                  ),
+                  const Icon(Icons.star, size: 52, color: kGold),
                   const Text(
                     'Lord-land',
                     textAlign: TextAlign.center,
@@ -341,11 +337,11 @@ class StatsScreen extends StatelessWidget {
           return ListView(
             padding: const EdgeInsets.all(20),
             children: [
-              _statTile('🎮 مباريات منتهية', '$games'),
-              _statTile('🏆 انتصارات', '${stats['wins']}'),
-              _statTile('💀 هزائم', '${stats['losses']}'),
-              _statTile('📈 نسبة الفوز', winRate),
-              _statTile('⚔️ أقاليم احتللتها (المجموع)', '${stats['captures']}'),
+              _statTile('مباريات منتهية', '$games'),
+              _statTile('انتصارات', '${stats['wins']}'),
+              _statTile('هزائم', '${stats['losses']}'),
+              _statTile('نسبة الفوز', winRate),
+              _statTile('أقاليم احتللتها (المجموع)', '${stats['captures']}'),
             ],
           );
         },
