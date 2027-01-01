@@ -46,7 +46,7 @@ void capture(GameEngine engine, String from, String to) {
 
 void main() {
   group('map data', () {
-    test('has 54 island territories with Riyadh +10 and Diriyah +3', () {
+    test('has 54 territories with Riyadh +10 and Diriyah +3', () {
       expect(territoryDefs.length, 54);
       final byId = {for (final d in territoryDefs) d.id: d};
       expect(byId['riyadh']!.captureBonus, 10);
@@ -95,7 +95,7 @@ void main() {
       expect(seaRoutes.length, greaterThanOrEqualTo(6));
     });
 
-    test('territories form 8 island archipelagos', () {
+    test('territories form 8 landmasses with their own sub-territories', () {
       expect(islandGroups.length, 8);
       for (final group in islandGroups) {
         final members = territoryDefs
@@ -103,7 +103,7 @@ void main() {
             .length;
         expect(members, greaterThanOrEqualTo(6), reason: group.id);
       }
-      // Tabuk and Riyadh each have their own archipelago of sub-territories.
+      // Tabuk and Riyadh are each one landmass divided into territories.
       expect(
         territoryDefs.where((d) => d.groupId == 'tabuk').length,
         greaterThanOrEqualTo(6),
@@ -112,6 +112,53 @@ void main() {
         territoryDefs.where((d) => d.groupId == 'riyadh').length,
         greaterThanOrEqualTo(6),
       );
+    });
+
+    test('territory cells exactly tile each landmass outline', () {
+      final geometry = TerritoryGeometry.instance;
+      double area(List<MapPoint> polygon) {
+        var sum = 0.0;
+        for (var i = 0; i < polygon.length; i++) {
+          final a = polygon[i];
+          final b = polygon[(i + 1) % polygon.length];
+          sum += a.x * b.y - b.x * a.y;
+        }
+        return sum.abs() / 2;
+      }
+
+      for (final group in islandGroups) {
+        final cells = territoryDefs
+            .where((d) => d.groupId == group.id)
+            .fold(0.0, (sum, d) => sum + area(geometry.polygons[d.id]!));
+        expect(
+          cells,
+          closeTo(area(geometry.groupOutlines[group.id]!), 0.5),
+          reason: group.id,
+        );
+      }
+      // Every seed lies in its own cell, so taps and labels line up.
+      for (final def in territoryDefs) {
+        expect(geometry.territoryAt(def.seed), def.id, reason: def.id);
+      }
+    });
+
+    test('landmasses are separated by sea', () {
+      final geometry = TerritoryGeometry.instance;
+      for (final a in islandGroups) {
+        for (final b in islandGroups) {
+          if (a.id.compareTo(b.id) >= 0) continue;
+          var best = double.infinity;
+          for (final p in geometry.groupOutlines[a.id]!) {
+            for (final q in geometry.groupOutlines[b.id]!) {
+              best = math.min(best, p.distanceTo(q));
+            }
+          }
+          expect(best, greaterThan(1.0), reason: '${a.id} vs ${b.id}');
+        }
+      }
+      // Jeddah to Riyadh crosses sea; Riyadh to Diriyah does not.
+      expect(geometry.crossesSea('jeddah', 'riyadh'), isTrue);
+      expect(geometry.crossesSea('riyadh', 'diriyah'), isFalse);
     });
   });
 
@@ -371,12 +418,30 @@ void main() {
       expect(restored.phase, GamePhase.attack);
     });
 
-    test('a v1 save (old map) is rejected instead of resuming broken', () {
+    test('an old-map save is rejected instead of resuming broken', () {
       final engine = controlledGame(humanTerritories: {'riyadh': 9});
       final json =
           jsonDecode(jsonEncode(engine.toJson())) as Map<String, dynamic>;
-      json.remove('mapVersion');
+      json['mapVersion'] = 2; // v2 island map
       expect(() => GameEngine.fromJson(json), throwsFormatException);
+      json.remove('mapVersion'); // v1
+      expect(() => GameEngine.fromJson(json), throwsFormatException);
+    });
+
+    test('HUD helpers count troops and remaining players', () {
+      final engine = controlledGame(
+        humanTerritories: {'riyadh': 9, 'diriyah': 4},
+        enemyTroops: 2,
+      );
+      expect(engine.totalTroopsOf(0), 13);
+      expect(engine.totalTroopsOf(1), 52 * 2);
+      expect(engine.alivePlayerCount, 2);
+      for (final def in territoryDefs) {
+        if (engine.territories[def.id]!.ownerId == 1) {
+          engine.territories[def.id]!.ownerId = 0;
+        }
+      }
+      expect(engine.alivePlayerCount, 1);
     });
   });
 }

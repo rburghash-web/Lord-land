@@ -199,7 +199,7 @@ class GameEngine {
       difficulty: difficulty,
       random: rng,
     );
-    engine._addLog('بدأت اللعبة على جزر السعودية. دورك أولًا!');
+    engine._addLog('بدأت اللعبة على جزر السعودية الكبرى. دورك أولًا!');
     engine._beginTurn();
     return engine;
   }
@@ -216,6 +216,14 @@ class GameEngine {
       .toList();
 
   bool isAlive(int playerId) => territoriesOf(playerId).isNotEmpty;
+
+  /// Total troops a player has across all their territories (top HUD).
+  int totalTroopsOf(int playerId) => territories.values
+      .where((t) => t.ownerId == playerId)
+      .fold(0, (sum, t) => sum + t.troops);
+
+  /// Players still in the game (bottom HUD).
+  int get alivePlayerCount => players.where((p) => isAlive(p.id)).length;
 
   int reinforcementsFor(int playerId) =>
       math.max(3, territoriesOf(playerId).length ~/ 3);
@@ -617,8 +625,8 @@ class GameEngine {
   // --- Persistence ---------------------------------------------------------
 
   Map<String, dynamic> toJson() => {
-    'version': 2,
-    'mapVersion': 2,
+    'version': 3,
+    'mapVersion': 3,
     'players': players.map((p) => p.toJson()).toList(),
     'territories': {
       for (final e in territories.entries) e.key: e.value.toJson(),
@@ -642,12 +650,12 @@ class GameEngine {
     Map<String, dynamic> json, {
     math.Random? random,
   }) {
-    // Reject saves from the v1 map (different territories/rules) so the
+    // Reject saves from older maps (different layout/rules) so the
     // caller starts fresh instead of resuming a broken game.
     final savedTerritories = (json['territories'] as Map<String, dynamic>).keys
         .toSet();
     final currentIds = territoryDefs.map((d) => d.id).toSet();
-    if (json['mapVersion'] != 2 ||
+    if (json['mapVersion'] != 3 ||
         savedTerritories.length != currentIds.length ||
         !savedTerritories.containsAll(currentIds)) {
       throw const FormatException('Incompatible saved game (old map)');

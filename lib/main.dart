@@ -111,7 +111,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     ),
                   ),
                   const Text(
-                    'سيطر على جزر السعودية الـ54',
+                    'سيطر على جزر السعودية الكبرى ومناطقها الـ54',
                     textAlign: TextAlign.center,
                     style: TextStyle(color: kSand, fontSize: 17),
                   ),
@@ -202,7 +202,7 @@ class _SetupScreenState extends State<SetupScreen> {
           padding: const EdgeInsets.all(20),
           children: [
             const Text(
-              'الخريطة: جزر السعودية (54 إقليمًا في 8 أرخبيلات)',
+              'الخريطة: 8 جزر كبرى مقسمة إلى 54 منطقة',
               style: TextStyle(color: kSand, fontSize: 16),
             ),
             const SizedBox(height: 24),
