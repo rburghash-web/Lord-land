@@ -99,14 +99,14 @@
     },
     {
       "url": "index.html",
-      "hash": "ddd79758",
-      "size": 2549,
+      "hash": "3ae3ec0c",
+      "size": 2539,
       "urlHashed": false
     },
     {
-      "url": "main.dart.3e6676e9.js",
-      "hash": "3e6676e9",
-      "size": 2727585,
+      "url": "main.dart.5226ca89.js",
+      "hash": "5226ca89",
+      "size": 2733226,
       "urlHashed": true
     },
     {
@@ -117,7 +117,7 @@
     },
     {
       "url": "version.json",
-      "hash": "0f8eb72b",
+      "hash": "588c5d0e",
       "size": 89,
       "urlHashed": false
     }
