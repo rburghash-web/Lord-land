@@ -692,7 +692,7 @@ class GameEngine {
 
   Map<String, dynamic> toJson() => {
     'version': 5,
-    'mapVersion': 5,
+    'mapVersion': 6,
     'players': players.map((p) => p.toJson()).toList(),
     'territories': {
       for (final e in territories.entries) e.key: e.value.toJson(),
@@ -721,7 +721,7 @@ class GameEngine {
     final savedTerritories = (json['territories'] as Map<String, dynamic>).keys
         .toSet();
     final currentIds = territoryDefs.map((d) => d.id).toSet();
-    if (json['mapVersion'] != 5 ||
+    if (json['mapVersion'] != 6 ||
         savedTerritories.length != currentIds.length ||
         !savedTerritories.containsAll(currentIds)) {
       throw const FormatException('Incompatible saved game (old map)');

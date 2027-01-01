@@ -1478,8 +1478,8 @@ class _MapPainter extends CustomPainter {
       );
     }
 
-    // Port markers where each sea gate leaves its coast, so the two
-    // (or more) entries into every island are easy to spot.
+    // Port markers where each sea route leaves its coast, so the two
+    // external entrances of every island are easy to spot.
     for (final (a, b) in seaRoutes) {
       _paintGateMarker(canvas, geometry, a, b);
       _paintGateMarker(canvas, geometry, b, a);
@@ -1694,8 +1694,8 @@ class _MapPainter extends CustomPainter {
     canvas.restore();
   }
 
-  /// Small white port dot on the coast of [fromId] where the dashed
-  /// gate to [toId] leaves the island.
+  /// Gold port marker on the coast of [fromId] where the dashed route
+  /// to [toId] leaves the island: one of its only two entrances.
   void _paintGateMarker(
     Canvas canvas,
     TerritoryGeometry geometry,
@@ -1721,16 +1721,18 @@ class _MapPainter extends CustomPainter {
         break;
       }
     }
-    canvas.drawCircle(gate, 4.2, Paint()..color = Colors.white);
+    // Gold-ringed port marker: one of the island's only two entrances.
+    canvas.drawCircle(gate, 6.4, Paint()..color = const Color(0xFFF2C14E));
     canvas.drawCircle(
       gate,
-      4.2,
+      6.4,
       Paint()
         ..style = PaintingStyle.stroke
-        ..strokeWidth = 1.8
+        ..strokeWidth = 2.2
         ..color = const Color(0xFF14586E),
     );
-    canvas.drawCircle(gate, 1.6, Paint()..color = const Color(0xFF14586E));
+    canvas.drawCircle(gate, 3.4, Paint()..color = Colors.white);
+    canvas.drawCircle(gate, 1.7, Paint()..color = const Color(0xFF14586E));
   }
 
   bool _pointInPolygon(MapPoint point, List<MapPoint> polygon) {
@@ -1973,9 +1975,12 @@ void showHowToPlay(BuildContext context) {
           'في العالم تبدأ بجندي واحد فقط، لك وللخصوم. الخريطة '
           'جزر كبرى مثل جزيرة تبوك وجزيرة الرياض، وكل جزيرة كتلة أرض '
           'وحدة بلون ثابت مقسمة من داخلها لمناطق بحدود داكنة، ولون '
-          'مالك كل منطقة يبين في دائرة عدد الجنود فيها. الخطوط '
-          'المتقطعة طرق بحرية بين الجزر (تقدر توصل من جدة إلى '
-          'الرياض مثلًا).\n\n'
+          'مالك كل منطقة يبين في دائرة عدد الجنود فيها. لكل جزيرة '
+          'مدخلان خارجيان فقط، عليهما علامة ميناء ذهبية وخط متقطع، '
+          'وما أحد يقدر يهجم على جزيرة أو يعبر لها إلا من مدخليها '
+          '(مدخلا جزيرة الرياض مثلًا: الرياض من جدة، والخرج من '
+          'الأحساء). فإذا أخذت جزيرة كاملة، ركّز دفاعك على '
+          'مدخليها.\n\n'
           'كل دور ثلاث مراحل:\n'
           '١) التعزيز: تحصل على جنود بعدد مناطقك (٣ على الأقل) وتوزعهم عليها.\n'
           '٢) الهجوم: اختر منطقة لك ثم منطقة عدو مرتبطة بها، وهاجم '
@@ -1990,7 +1995,7 @@ void showHowToPlay(BuildContext context) {
           'متصل عبر مناطقك برًا أو ببوابات بحرية — مو شرط اتصال '
           'مباشر، والقاعدة نفسها لك وللخصوم، ويظهر لك المسار '
           'وحركة الجنود عليه. إذا ما فيه مسار مملوك ما يصير النقل. '
-          'لكل جزيرة بوابتان بحريتان على الأقل مع جاراتها.\n\n'
+          'والعبور بين الجزر لا يكون إلا من مدخلي كل جزيرة.\n\n'
           'الشريط العلوي يبين جنودك ومناطقك وبطاقاتك وعدد اللاعبين '
           'المتبقين، والشريط السفلي يبين كل لاعب وبطاقاته وجنوده '
           'ومناطقه.\n\n'

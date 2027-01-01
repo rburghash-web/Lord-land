@@ -191,8 +191,11 @@ void main() {
       }
     });
 
-    test('every neighbouring island pair has at least two sea gates', () {
+    test('every island has exactly two external entrances', () {
       final groupOf = {for (final d in territoryDefs) d.id: d.groupId};
+      // One sea route per island link, eight routes in a single ring.
+      expect(seaRoutes.length, 8);
+      expect(islandLinks.length, 8);
       for (final (a, b) in seaRoutes) {
         expect(groupOf[a], isNot(groupOf[b]), reason: '$a-$b');
         expect(
@@ -205,28 +208,59 @@ void main() {
           reason: 'route $a-$b is not a declared island link',
         );
       }
-      for (final (islandA, islandB) in islandLinks) {
-        final gates = seaRoutes.where((route) {
-          final groups = {groupOf[route.$1], groupOf[route.$2]};
-          return groups.contains(islandA) && groups.contains(islandB);
-        }).toList();
-        expect(
-          gates.length,
-          greaterThanOrEqualTo(2),
-          reason: '$islandA-$islandB gates',
-        );
-        // Distinct endpoint territories on each side.
-        final endsA = gates
-            .map((r) => groupOf[r.$1] == islandA ? r.$1 : r.$2)
-            .toSet();
-        final endsB = gates
-            .map((r) => groupOf[r.$1] == islandB ? r.$1 : r.$2)
-            .toSet();
-        expect(endsA.length, greaterThanOrEqualTo(2), reason: islandA);
-        expect(endsB.length, greaterThanOrEqualTo(2), reason: islandB);
+      // Each island is entered through exactly two territories, each
+      // reached by a single route from a different neighbouring island.
+      final entrances = islandEntrances;
+      for (final group in islandGroups) {
+        expect(entrances[group.id]!.length, 2, reason: group.id);
+        final neighbours = <String>{};
+        for (final (a, b) in seaRoutes) {
+          if (groupOf[a] == group.id) neighbours.add(groupOf[b]!);
+          if (groupOf[b] == group.id) neighbours.add(groupOf[a]!);
+        }
+        expect(neighbours.length, 2, reason: '${group.id} neighbours');
       }
-      // Jeddah to Riyadh remains a gate.
-      expect(TerritoryGeometry.instance.isSeaRoute('jeddah', 'riyadh'), isTrue);
+      // No other cross-island adjacency exists anywhere in the graph:
+      // the eight sea routes are the only links between islands.
+      final geometry = TerritoryGeometry.instance;
+      var crossIslandLinks = 0;
+      for (final def in territoryDefs) {
+        for (final neighbour in geometry.adjacency[def.id]!) {
+          if (groupOf[neighbour] != def.groupId) crossIslandLinks++;
+        }
+      }
+      expect(crossIslandLinks, seaRoutes.length * 2);
+      // Jeddah to Riyadh remains an entrance route.
+      expect(geometry.isSeaRoute('jeddah', 'riyadh'), isTrue);
+      expect(entrances['riyadh'], {'riyadh', 'kharj'});
+      expect(entrances['makkah'], {'jeddah', 'qunfudhah'});
+    });
+
+    test('attacking through an entrance: higher captures, lower repelled', () {
+      // Eastern island entrances are Hafr Al-Batin and Al-Ahsa only;
+      // from Rafha (North island) only Hafr Al-Batin can be attacked.
+      final engine = controlledGame(
+        humanTerritories: {'rafha': 10},
+        enemyTroops: 4,
+      );
+      expect(engine.canAttack('rafha', 'hafar'), isTrue);
+      expect(engine.canAttack('rafha', 'khafji'), isFalse);
+      expect(engine.canAttack('rafha', 'dammam'), isFalse);
+      final win = engine.attack('rafha', 'hafar', 9)!;
+      expect(win.captured, isTrue);
+      expect(engine.territories['hafar']!.troops, 5); // 9 - 4
+
+      // Attacking an entrance with fewer troops is repelled and the
+      // attackers are lost while the entrance defenders weaken.
+      final repelled = controlledGame(
+        humanTerritories: {'rafha': 4},
+        enemyTroops: 6,
+      );
+      final loss = repelled.attack('rafha', 'hafar', 3)!;
+      expect(loss.captured, isFalse);
+      expect(repelled.territories['rafha']!.troops, 1);
+      expect(repelled.territories['hafar']!.troops, 3); // 6 - 3
+      expect(repelled.territories['hafar']!.ownerId, 1);
     });
 
     test('each island has a distinct coast profile', () {
@@ -440,17 +474,18 @@ void main() {
       expect(sameIsland.fortify('yanbu', 'khaybar', 5), isFalse);
       expect(sameIsland.fortifyDestinations('yanbu'), isEmpty);
 
-      // Between islands with an owned sea-gate path: Yanbu-Jeddah.
+      // Between islands with an owned entrance path: AlUla-AlWajh is
+      // Madinah island's entrance to Tabuk island.
       final gated = controlledGame(
-        humanTerritories: {'yanbu': 10, 'jeddah': 2, 'makkah': 2},
+        humanTerritories: {'ula': 10, 'wajh': 2, 'tabuk': 2},
       );
       gated.phase = GamePhase.fortify;
-      expect(gated.canFortify('yanbu', 'jeddah'), isTrue);
-      expect(gated.canFortify('yanbu', 'makkah'), isTrue);
-      expect(gated.fortifyDestinations('yanbu'), {'jeddah', 'makkah'});
-      expect(gated.fortify('yanbu', 'makkah', 5), isTrue);
-      expect(gated.territories['makkah']!.troops, 7);
-      expect(gated.territories['yanbu']!.troops, 5);
+      expect(gated.canFortify('ula', 'wajh'), isTrue);
+      expect(gated.canFortify('ula', 'tabuk'), isTrue);
+      expect(gated.fortifyDestinations('ula'), {'wajh', 'tabuk'});
+      expect(gated.fortify('ula', 'tabuk', 5), isTrue);
+      expect(gated.territories['tabuk']!.troops, 7);
+      expect(gated.territories['ula']!.troops, 5);
 
       // Between islands without an owned path: Yanbu and Rabigh are
       // both owned, but every route between them crosses enemy land.
@@ -682,7 +717,7 @@ void main() {
       final engine = controlledGame(humanTerritories: {'riyadh': 9});
       final json =
           jsonDecode(jsonEncode(engine.toJson())) as Map<String, dynamic>;
-      json['mapVersion'] = 4; // v4 map
+      json['mapVersion'] = 5; // previous map
       expect(() => GameEngine.fromJson(json), throwsFormatException);
       json.remove('mapVersion'); // v1
       expect(() => GameEngine.fromJson(json), throwsFormatException);

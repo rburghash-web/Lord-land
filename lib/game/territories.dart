@@ -778,64 +778,53 @@ const List<TerritoryDef> territoryDefs = [
   ),
 ];
 
-/// Island pairs that are neighbours on the v5 map. Every pair is
-/// joined by at least two separate sea gates (see [seaRoutes]), with
-/// different endpoint territories on each side, so no island can be
-/// sealed off by holding a single crossing.
+/// The eight islands form one ring: each island touches exactly two
+/// neighbouring islands, so a player who owns a whole island can only
+/// be attacked (or crossed) through its two external entrances.
+/// Ring order: Tabuk → North → Eastern → Riyadh → Makkah → South →
+/// Hail & Qassim → Madinah → back to Tabuk.
 const List<(String, String)> islandLinks = [
   ('tabuk', 'north'),
-  ('tabuk', 'madinah'),
-  ('tabuk', 'hail_qassim'),
-  ('north', 'hail_qassim'),
   ('north', 'eastern'),
-  ('hail_qassim', 'madinah'),
-  ('hail_qassim', 'riyadh'),
-  ('hail_qassim', 'eastern'),
-  ('madinah', 'makkah'),
-  ('madinah', 'riyadh'),
-  ('makkah', 'riyadh'),
+  ('eastern', 'riyadh'),
+  ('riyadh', 'makkah'),
   ('makkah', 'south'),
-  ('riyadh', 'eastern'),
-  ('riyadh', 'south'),
-  ('eastern', 'south'),
+  ('south', 'hail_qassim'),
+  ('hail_qassim', 'madinah'),
+  ('madinah', 'tabuk'),
 ];
 
-/// Sea gates between islands, drawn as dashed lines with port markers
-/// where they leave each coast. Attacks and fortification may travel
-/// along them, including the Jeddah ↔ Riyadh route requested by the
-/// game's owner. Each pair in [islandLinks] has at least two gates.
+/// The only sea crossings in the game: exactly one route per island
+/// link, landing on a distinct entrance territory at each end. Every
+/// island therefore has exactly two external entrances in total, and
+/// there is no other way to attack or fortify between islands. The
+/// Jeddah ↔ Riyadh route requested by the game's owner is Riyadh
+/// island's western entrance; its other entrance is Al-Kharj.
 const List<(String, String)> seaRoutes = [
-  // Tabuk ↔ North
-  ('tabuk', 'qurayyat'), ('tayma', 'sakaka'),
-  // Tabuk ↔ Madinah
-  ('wajh', 'ula'), ('umluj', 'yanbu'),
-  // Tabuk ↔ Hail & Qassim
-  ('tayma', 'hail'), ('umluj', 'rass'),
-  // North ↔ Hail & Qassim
-  ('sakaka', 'baqaa'), ('rafha', 'zulfi'),
-  // North ↔ Eastern
-  ('rafha', 'hafar'), ('arar', 'khafji'),
-  // Hail & Qassim ↔ Madinah
-  ('rass', 'khaybar'), ('unaizah', 'hinakiyah'),
-  // Hail & Qassim ↔ Riyadh
-  ('majmaah', 'diriyah'), ('zulfi', 'shaqra'),
-  // Hail & Qassim ↔ Eastern
-  ('zulfi', 'hafar'), ('majmaah', 'ahsa'),
-  // Madinah ↔ Makkah
-  ('badr', 'rabigh'), ('yanbu', 'jeddah'),
-  // Madinah ↔ Riyadh
-  ('hinakiyah', 'dawadmi'), ('madinah', 'afif'),
-  // Makkah ↔ Riyadh (including the requested Jeddah ↔ Riyadh gate)
-  ('jeddah', 'riyadh'), ('taif', 'afif'),
-  // Makkah ↔ South
-  ('taif', 'baha'), ('qunfudhah', 'jazan'),
-  // Riyadh ↔ Eastern
-  ('riyadh', 'dammam'), ('kharj', 'ahsa'),
-  // Riyadh ↔ South
-  ('aflaj', 'najran'), ('wadi_dawasir', 'bisha'), ('sharurah', 'kharj'),
-  // Eastern ↔ South
-  ('yabrin', 'empty_quarter'), ('salwa', 'sharurah'),
+  ('tabuk', 'qurayyat'), // Tabuk island ↔ North island
+  ('rafha', 'hafar'), // North island ↔ Eastern island
+  ('ahsa', 'kharj'), // Eastern island ↔ Riyadh island
+  ('riyadh', 'jeddah'), // Riyadh island ↔ Makkah island
+  ('qunfudhah', 'jazan'), // Makkah island ↔ South island
+  ('baha', 'unaizah'), // South island ↔ Hail & Qassim island
+  ('rass', 'khaybar'), // Hail & Qassim island ↔ Madinah island
+  ('ula', 'wajh'), // Madinah island ↔ Tabuk island
 ];
+
+/// The two external entrance territories of each island, derived from
+/// [seaRoutes]: the only territories through which another island can
+/// attack or cross into this one.
+Map<String, Set<String>> get islandEntrances {
+  final groupOf = {for (final d in territoryDefs) d.id: d.groupId};
+  final entrances = <String, Set<String>>{
+    for (final group in islandGroups) group.id: <String>{},
+  };
+  for (final (a, b) in seaRoutes) {
+    entrances[groupOf[a]]!.add(a);
+    entrances[groupOf[b]]!.add(b);
+  }
+  return entrances;
+}
 
 /// Landmass outlines, territory polygons (Voronoi cells of the seeds
 /// clipped to their landmass outline, so territories tile each landmass

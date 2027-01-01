@@ -113,7 +113,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   ),
                   const SizedBox(height: 6),
                   const Text(
-                    'الإصدار 5.0.1 • كل المناطق تبدأ بجندي واحد',
+                    'الإصدار 5.1.0 • لكل جزيرة مدخلان فقط',
                     textAlign: TextAlign.center,
                     style: TextStyle(color: kSand, fontSize: 13),
                   ),
