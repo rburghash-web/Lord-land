@@ -1347,15 +1347,49 @@ class _MapPainter extends CustomPainter {
   Offset _toScreen(MapPoint p) =>
       Offset(origin.dx + p.x * scale, origin.dy + p.y * scale);
 
-  Path _pathOf(List<MapPoint> polygon, {Offset shift = Offset.zero}) {
+  /// Closed Catmull-Rom spline through [polygon]: turns the sampled
+  /// coastline into a smooth, wavy cartoon shore.
+  Path _smoothPathOf(List<MapPoint> polygon, {Offset shift = Offset.zero}) {
+    final points = [for (final p in polygon) _toScreen(p) + shift];
+    final path = Path()..moveTo(points.first.dx, points.first.dy);
+    for (var i = 0; i < points.length; i++) {
+      final p0 = points[(i - 1 + points.length) % points.length];
+      final p1 = points[i];
+      final p2 = points[(i + 1) % points.length];
+      final p3 = points[(i + 2) % points.length];
+      path.cubicTo(
+        p1.dx + (p2.dx - p0.dx) / 6,
+        p1.dy + (p2.dy - p0.dy) / 6,
+        p2.dx - (p3.dx - p1.dx) / 6,
+        p2.dy - (p3.dy - p1.dy) / 6,
+        p2.dx,
+        p2.dy,
+      );
+    }
+    return path..close();
+  }
+
+  /// Territory polygon with softly rounded corners, cartoon style.
+  Path _roundedPathOf(List<MapPoint> polygon) {
+    final points = [for (final p in polygon) _toScreen(p)];
     final path = Path();
-    for (var i = 0; i < polygon.length; i++) {
-      final point = _toScreen(polygon[i]) + shift;
+    for (var i = 0; i < points.length; i++) {
+      final vertex = points[i];
+      final prev = points[(i - 1 + points.length) % points.length];
+      final next = points[(i + 1) % points.length];
+      final inset = math.min(
+        2.4 * scale,
+        math.min((vertex - prev).distance, (next - vertex).distance) / 3,
+      );
+      final before =
+          vertex + (prev - vertex) / (prev - vertex).distance * inset;
+      final after = vertex + (next - vertex) / (next - vertex).distance * inset;
       if (i == 0) {
-        path.moveTo(point.dx, point.dy);
+        path.moveTo(before.dx, before.dy);
       } else {
-        path.lineTo(point.dx, point.dy);
+        path.lineTo(before.dx, before.dy);
       }
+      path.quadraticBezierTo(vertex.dx, vertex.dy, after.dx, after.dy);
     }
     return path..close();
   }
@@ -1365,15 +1399,16 @@ class _MapPainter extends CustomPainter {
     final geometry = TerritoryGeometry.instance;
     const borderColor = Color(0xFF263238);
 
-    // Pale sea backdrop, like the reference map.
+    // Bright cartoon sea, like the reference picture.
     final sea = Paint()
       ..shader = const LinearGradient(
-        colors: [Color(0xFFCDEEF7), Color(0xFFA8DCEC), Color(0xFF8FCBDF)],
+        colors: [Color(0xFF35B6E8), Color(0xFF159BD8), Color(0xFF0B7FB8)],
         begin: Alignment.topCenter,
         end: Alignment.bottomCenter,
       ).createShader(Offset.zero & size);
     canvas.drawRect(Offset.zero & size, sea);
     _paintWaves(canvas, size);
+    _paintSeaDecor(canvas);
 
     // Dashed sea crossings between landmasses (drawn under the land so
     // the dashes appear only over water).
@@ -1397,27 +1432,41 @@ class _MapPainter extends CustomPainter {
     // colour, divided internally into territories by dark borders.
     for (final group in islandGroups) {
       final outline = geometry.groupOutlines[group.id]!;
-      final outlinePath = _pathOf(outline);
-      // Soft shadow and a wide sandy coastal rim, so each island's
-      // fractured coastline reads clearly against the sea.
+      final outlinePath = _smoothPathOf(outline);
+      // Deep-water shadow, then a wide pale sandy rim with a dark
+      // cartoon coast line, like the reference picture.
       canvas.drawPath(
-        _pathOf(outline, shift: Offset(0, 1.1 * scale)),
-        Paint()..color = const Color(0xFF14586E).withValues(alpha: 0.32),
+        _smoothPathOf(outline, shift: Offset(0, 1.6 * scale)),
+        Paint()..color = const Color(0xFF075E86).withValues(alpha: 0.45),
       );
       canvas.drawPath(
         outlinePath,
         Paint()
           ..style = PaintingStyle.stroke
-          ..strokeWidth = math.max(5, 2.1 * scale)
-          ..color = const Color(0xFFF6E3B4).withValues(alpha: 0.9),
+          ..strokeWidth = math.max(7, 3.0 * scale)
+          ..color = const Color(0xFFF7E7BC),
       );
       // Sandy island base: the gaps between shrunk territory polygons
       // show this, separating neighbours clearly on the bigger map.
       canvas.drawPath(outlinePath, Paint()..color = const Color(0xFFF3DFAE));
       final landColor = Color(group.landColorValue);
-      for (final def in territoryDefs.where((d) => d.groupId == group.id)) {
-        final path = _pathOf(geometry.polygons[def.id]!);
-        canvas.drawPath(path, Paint()..color = landColor);
+      final members = territoryDefs
+          .where((d) => d.groupId == group.id)
+          .toList();
+      for (var i = 0; i < members.length; i++) {
+        final def = members[i];
+        final path = _roundedPathOf(geometry.polygons[def.id]!);
+        // Each territory gets its own shade of the island colour, so
+        // the island reads as coloured regions like the picture while
+        // keeping one family colour per island.
+        final hsl = HSLColor.fromColor(landColor);
+        final shade = hsl
+            .withLightness(
+              (hsl.lightness + ((i * 37) % 5 - 2) * 0.045).clamp(0.2, 0.85),
+            )
+            .withSaturation((hsl.saturation + 0.08).clamp(0.0, 1.0))
+            .toColor();
+        canvas.drawPath(path, Paint()..color = shade);
         // The human's territories get a wash of their own colour so
         // they stand out on the fixed-colour land.
         final owner = engine.players[engine.territories[def.id]!.ownerId];
@@ -1448,6 +1497,10 @@ class _MapPainter extends CustomPainter {
       // Each island gets its own subtle surface pattern, clipped to
       // its coast, so islands differ at a glance beyond colour/shape.
       _paintIslandPattern(canvas, group, outlinePath);
+      // Cartoon landmarks distributed over the island's territories.
+      for (final def in members) {
+        _paintLandmark(canvas, def);
+      }
       // Dark coastline around the whole landmass.
       canvas.drawPath(
         outlinePath,
@@ -1462,9 +1515,10 @@ class _MapPainter extends CustomPainter {
         text: TextSpan(
           text: group.nameAr,
           style: TextStyle(
-            color: const Color(0xFF14586E).withValues(alpha: 0.62),
+            color: Colors.white.withValues(alpha: 0.92),
             fontSize: math.max(10, 2.7 * scale),
             fontWeight: FontWeight.w900,
+            shadows: const [Shadow(color: Color(0xFF075E86), blurRadius: 3)],
           ),
         ),
         textDirection: TextDirection.rtl,
@@ -1487,7 +1541,7 @@ class _MapPainter extends CustomPainter {
 
     // Valid targets glow.
     for (final id in highlighted) {
-      final path = _pathOf(geometry.polygons[id]!);
+      final path = _roundedPathOf(geometry.polygons[id]!);
       canvas.drawPath(
         path,
         Paint()..color = Colors.white.withValues(alpha: 0.22),
@@ -1504,7 +1558,7 @@ class _MapPainter extends CustomPainter {
     // Selected territory.
     if (selectedId != null) {
       canvas.drawPath(
-        _pathOf(geometry.polygons[selectedId!]!),
+        _roundedPathOf(geometry.polygons[selectedId!]!),
         Paint()
           ..style = PaintingStyle.stroke
           ..strokeWidth = 3.8
@@ -1598,6 +1652,427 @@ class _MapPainter extends CustomPainter {
     }
   }
 
+  /// Decorative cartoon landmark for each territory, distributed so
+  /// every island has its own character like the reference picture:
+  /// castles, a lighthouse, a volcano, a waterfall, snowy mountains,
+  /// palms, trees, houses, tents and rocks. Purely decorative and
+  /// drawn small, offset from the seed, clipped to the territory, so
+  /// names, troop circles and gate markers stay readable.
+  static const Map<String, String> _landmarks = {
+    // Tabuk island: castle, mountains, palms, lighthouse.
+    'haql': 'castle', 'tabuk': 'mountain', 'duba': 'palm',
+    'tayma': 'rock', 'wajh': 'lighthouse', 'umluj': 'palm',
+    // North island: tents, rocks, houses.
+    'qurayyat': 'tent', 'turayf': 'rock', 'arar': 'house',
+    'sakaka': 'tree', 'domat': 'castle', 'rafha': 'tent',
+    // Hail & Qassim: mountains, windmill, trees, houses.
+    'hail': 'mountain', 'baqaa': 'rock', 'zulfi': 'tree',
+    'buraydah': 'house', 'unaizah': 'tree', 'rass': 'windmill',
+    'majmaah': 'house',
+    // Madinah: volcano (Khaybar), palms, castle, lake.
+    'ula': 'mountain', 'khaybar': 'volcano', 'yanbu': 'palm',
+    'madinah': 'castle', 'hinakiyah': 'rock', 'badr': 'palm',
+    // Makkah: palms, houses, mountains.
+    'rabigh': 'palm', 'jeddah': 'lighthouse', 'makkah': 'castle',
+    'taif': 'tree', 'lith': 'palm', 'qunfudhah': 'house',
+    // Riyadh: castle capital, tents, rocks, trees.
+    'dawadmi': 'rock', 'afif': 'tent', 'shaqra': 'house',
+    'diriyah': 'castle', 'riyadh': 'castle', 'kharj': 'tree',
+    'aflaj': 'palm', 'wadi_dawasir': 'tent',
+    // Eastern: palms, lighthouse, houses, lake.
+    'hafar': 'tent', 'khafji': 'palm', 'jubail': 'lighthouse',
+    'dammam': 'house', 'ahsa': 'palm', 'salwa': 'rock',
+    'yabrin': 'tent',
+    // South: waterfall, green mountains, houses, dunes.
+    'baha': 'waterfall', 'bisha': 'tree', 'abha': 'mountain',
+    'khamis': 'house', 'jazan': 'palm', 'najran': 'castle',
+    'sharurah': 'tent', 'empty_quarter': 'dune',
+  };
+
+  void _paintLandmark(Canvas canvas, TerritoryDef def) {
+    final kind = _landmarks[def.id];
+    if (kind == null) return;
+    final geometry = TerritoryGeometry.instance;
+    // Offset from the seed (name above, troop circle on it) toward a
+    // corner of the territory, deterministic per territory.
+    final seed = def.id.codeUnits.fold<int>(0, (a, b) => a + b);
+    final angle = (seed % 8) * math.pi / 4 + 0.4;
+    final centre =
+        _toScreen(def.seed) +
+        Offset(math.cos(angle), math.sin(angle)) * 8.2 * scale;
+    final u = scale; // one map unit on screen
+    canvas.save();
+    canvas.clipPath(_roundedPathOf(geometry.polygons[def.id]!));
+    final ink = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = math.max(0.9, 0.32 * u)
+      ..color = const Color(0xFF263238).withValues(alpha: 0.75);
+    Paint fill(Color c) => Paint()..color = c.withValues(alpha: 0.92);
+    void shape(Path path, Color color) {
+      canvas.drawPath(path, fill(color));
+      canvas.drawPath(path, ink);
+    }
+
+    switch (kind) {
+      case 'mountain':
+        shape(
+          Path()
+            ..moveTo(centre.dx - 4.6 * u, centre.dy + 3 * u)
+            ..lineTo(centre.dx - 1.2 * u, centre.dy - 3.6 * u)
+            ..lineTo(centre.dx + 0.8 * u, centre.dy - 0.6 * u)
+            ..lineTo(centre.dx + 2.2 * u, centre.dy - 2.6 * u)
+            ..lineTo(centre.dx + 4.6 * u, centre.dy + 3 * u)
+            ..close(),
+          const Color(0xFF8E7CC3),
+        );
+        shape(
+          Path()
+            ..moveTo(centre.dx - 2.3 * u, centre.dy - 1.7 * u)
+            ..lineTo(centre.dx - 1.2 * u, centre.dy - 3.6 * u)
+            ..lineTo(centre.dx - 0.1 * u, centre.dy - 1.7 * u)
+            ..lineTo(centre.dx - 1.2 * u, centre.dy - 1.0 * u)
+            ..close(),
+          Colors.white,
+        );
+      case 'volcano':
+        shape(
+          Path()
+            ..moveTo(centre.dx - 4.8 * u, centre.dy + 3.2 * u)
+            ..lineTo(centre.dx - 1.4 * u, centre.dy - 2.8 * u)
+            ..lineTo(centre.dx + 1.4 * u, centre.dy - 2.8 * u)
+            ..lineTo(centre.dx + 4.8 * u, centre.dy + 3.2 * u)
+            ..close(),
+          const Color(0xFF9C6644),
+        );
+        canvas.drawOval(
+          Rect.fromCenter(
+            center: centre + Offset(0, -2.8 * u),
+            width: 2.8 * u,
+            height: 1.1 * u,
+          ),
+          fill(const Color(0xFFE4572E)),
+        );
+        canvas.drawCircle(
+          centre + Offset(0.8 * u, -4.4 * u),
+          0.9 * u,
+          fill(Colors.white),
+        );
+      case 'castle':
+        shape(
+          Path()..addRect(
+            Rect.fromCenter(
+              center: centre + Offset(0, 0.6 * u),
+              width: 5.6 * u,
+              height: 4.6 * u,
+            ),
+          ),
+          const Color(0xFFD9C7A7),
+        );
+        for (final dx in [-2.2, 0.0, 2.2]) {
+          shape(
+            Path()..addRect(
+              Rect.fromCenter(
+                center: centre + Offset(dx * u, -2.2 * u),
+                width: 1.3 * u,
+                height: 1.6 * u,
+              ),
+            ),
+            const Color(0xFFD9C7A7),
+          );
+        }
+        shape(
+          Path()
+            ..moveTo(centre.dx, centre.dy - 3 * u)
+            ..lineTo(centre.dx, centre.dy - 5 * u)
+            ..lineTo(centre.dx + 2.2 * u, centre.dy - 4.3 * u)
+            ..lineTo(centre.dx, centre.dy - 3.6 * u)
+            ..close(),
+          const Color(0xFFE4572E),
+        );
+      case 'lighthouse':
+        shape(
+          Path()
+            ..moveTo(centre.dx - 1.7 * u, centre.dy + 3.4 * u)
+            ..lineTo(centre.dx - 1.0 * u, centre.dy - 2.6 * u)
+            ..lineTo(centre.dx + 1.0 * u, centre.dy - 2.6 * u)
+            ..lineTo(centre.dx + 1.7 * u, centre.dy + 3.4 * u)
+            ..close(),
+          Colors.white,
+        );
+        canvas.drawRect(
+          Rect.fromCenter(
+            center: centre + Offset(0, -0.4 * u),
+            width: 2.6 * u,
+            height: 1.2 * u,
+          ),
+          fill(const Color(0xFFE4572E)),
+        );
+        canvas.drawCircle(
+          centre + Offset(0, -3.4 * u),
+          1.1 * u,
+          fill(const Color(0xFFF2C14E)),
+        );
+      case 'palm':
+        canvas.drawPath(
+          Path()
+            ..moveTo(centre.dx, centre.dy + 3.4 * u)
+            ..quadraticBezierTo(
+              centre.dx + 0.8 * u,
+              centre.dy,
+              centre.dx + 0.4 * u,
+              centre.dy - 2.4 * u,
+            ),
+          Paint()
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = math.max(1.2, 0.55 * u)
+            ..color = const Color(0xFF9C6644),
+        );
+        for (var i = 0; i < 5; i++) {
+          final a = math.pi * (0.08 + i * 0.21);
+          final tip =
+              centre +
+              Offset(
+                0.4 * u + math.cos(a) * 3.6 * u * (i < 2 ? -1 : 1) * 0.8,
+                -2.4 * u - math.sin(a) * 1.8 * u,
+              );
+          canvas.drawPath(
+            Path()
+              ..moveTo(centre.dx + 0.4 * u, centre.dy - 2.4 * u)
+              ..quadraticBezierTo(
+                (centre.dx + tip.dx) / 2,
+                centre.dy - 4.2 * u,
+                tip.dx,
+                tip.dy,
+              ),
+            Paint()
+              ..style = PaintingStyle.stroke
+              ..strokeWidth = math.max(1.1, 0.5 * u)
+              ..strokeCap = StrokeCap.round
+              ..color = const Color(0xFF2E9E5B),
+          );
+        }
+      case 'tree':
+        canvas.drawRect(
+          Rect.fromCenter(
+            center: centre + Offset(0, 2.2 * u),
+            width: 1.1 * u,
+            height: 2.4 * u,
+          ),
+          fill(const Color(0xFF9C6644)),
+        );
+        for (final (dx, dy, r) in [
+          (0.0, -1.6, 2.6),
+          (-1.9, 0.2, 1.9),
+          (1.9, 0.2, 1.9),
+        ]) {
+          canvas.drawCircle(
+            centre + Offset(dx * u, dy * u),
+            r * u,
+            fill(const Color(0xFF3FA45B)),
+          );
+          canvas.drawCircle(centre + Offset(dx * u, dy * u), r * u, ink);
+        }
+      case 'house':
+        shape(
+          Path()..addRect(
+            Rect.fromCenter(
+              center: centre + Offset(0, 1.2 * u),
+              width: 5 * u,
+              height: 3.6 * u,
+            ),
+          ),
+          const Color(0xFFF3E2C7),
+        );
+        shape(
+          Path()
+            ..moveTo(centre.dx - 3.2 * u, centre.dy - 0.6 * u)
+            ..lineTo(centre.dx, centre.dy - 3.4 * u)
+            ..lineTo(centre.dx + 3.2 * u, centre.dy - 0.6 * u)
+            ..close(),
+          const Color(0xFFC75146),
+        );
+      case 'tent':
+        shape(
+          Path()
+            ..moveTo(centre.dx - 4 * u, centre.dy + 3 * u)
+            ..lineTo(centre.dx, centre.dy - 3.2 * u)
+            ..lineTo(centre.dx + 4 * u, centre.dy + 3 * u)
+            ..close(),
+          const Color(0xFFE9C46A),
+        );
+        shape(
+          Path()
+            ..moveTo(centre.dx - 1.3 * u, centre.dy + 3 * u)
+            ..lineTo(centre.dx, centre.dy - 0.4 * u)
+            ..lineTo(centre.dx + 1.3 * u, centre.dy + 3 * u)
+            ..close(),
+          const Color(0xFF9C6644),
+        );
+      case 'waterfall':
+        shape(
+          Path()
+            ..moveTo(centre.dx - 4.4 * u, centre.dy + 3.2 * u)
+            ..lineTo(centre.dx - 4.4 * u, centre.dy - 3 * u)
+            ..lineTo(centre.dx - 0.6 * u, centre.dy - 3 * u)
+            ..lineTo(centre.dx - 0.6 * u, centre.dy + 3.2 * u)
+            ..close(),
+          const Color(0xFF8E7CC3),
+        );
+        canvas.drawRect(
+          Rect.fromCenter(
+            center: centre + Offset(0.6 * u, 0.2 * u),
+            width: 2.2 * u,
+            height: 6 * u,
+          ),
+          fill(const Color(0xFF7ED3F7)),
+        );
+        canvas.drawOval(
+          Rect.fromCenter(
+            center: centre + Offset(1.8 * u, 3.2 * u),
+            width: 5.6 * u,
+            height: 1.8 * u,
+          ),
+          fill(const Color(0xFF35B6E8)),
+        );
+      case 'windmill':
+        shape(
+          Path()
+            ..moveTo(centre.dx - 1.8 * u, centre.dy + 3.4 * u)
+            ..lineTo(centre.dx - 0.8 * u, centre.dy - 1.6 * u)
+            ..lineTo(centre.dx + 0.8 * u, centre.dy - 1.6 * u)
+            ..lineTo(centre.dx + 1.8 * u, centre.dy + 3.4 * u)
+            ..close(),
+          const Color(0xFFF3E2C7),
+        );
+        for (var i = 0; i < 4; i++) {
+          final a = i * math.pi / 2 + 0.5;
+          canvas.drawLine(
+            centre + Offset(0, -2.2 * u),
+            centre +
+                Offset(math.cos(a) * 3.2 * u, -2.2 * u + math.sin(a) * 3.2 * u),
+            Paint()
+              ..strokeWidth = math.max(1.2, 0.6 * u)
+              ..strokeCap = StrokeCap.round
+              ..color = const Color(0xFF9C6644),
+          );
+        }
+      case 'dune':
+        for (final dy in [0.6, 2.2]) {
+          canvas.drawPath(
+            Path()
+              ..moveTo(centre.dx - 4.6 * u, centre.dy + dy * u)
+              ..quadraticBezierTo(
+                centre.dx,
+                centre.dy + (dy - 2.4) * u,
+                centre.dx + 4.6 * u,
+                centre.dy + dy * u,
+              ),
+            Paint()
+              ..style = PaintingStyle.stroke
+              ..strokeWidth = math.max(1.3, 0.6 * u)
+              ..strokeCap = StrokeCap.round
+              ..color = const Color(0xFFD9A441),
+          );
+        }
+      default: // rock
+        shape(
+          Path()
+            ..moveTo(centre.dx - 4 * u, centre.dy + 2.8 * u)
+            ..lineTo(centre.dx - 2.4 * u, centre.dy - 1.4 * u)
+            ..lineTo(centre.dx + 0.6 * u, centre.dy - 3 * u)
+            ..lineTo(centre.dx + 3.6 * u, centre.dy - 0.6 * u)
+            ..lineTo(centre.dx + 4.2 * u, centre.dy + 2.8 * u)
+            ..close(),
+          const Color(0xFFA8A29E),
+        );
+    }
+    canvas.restore();
+  }
+
+  /// Ships and rocks scattered in the sea between islands, like the
+  /// reference picture. Fixed map positions in open water.
+  void _paintSeaDecor(Canvas canvas) {
+    for (final (x, y, flip) in [
+      (98.0, 74.0, false),
+      (228.0, 70.0, true),
+      (92.0, 176.0, false),
+      (276.0, 196.0, true),
+      (108.0, 272.0, false),
+    ]) {
+      _paintShip(canvas, _toScreen(MapPoint(x, y)), flip: flip);
+    }
+    for (final (x, y) in [(330.0, 22.0), (16.0, 282.0), (322.0, 282.0)]) {
+      final c = _toScreen(MapPoint(x, y));
+      final u = scale;
+      final rock = Path()
+        ..moveTo(c.dx - 4.5 * u, c.dy + 2 * u)
+        ..lineTo(c.dx - 2 * u, c.dy - 2.4 * u)
+        ..lineTo(c.dx + 1.6 * u, c.dy - 3.2 * u)
+        ..lineTo(c.dx + 4.5 * u, c.dy + 2 * u)
+        ..close();
+      canvas.drawPath(rock, Paint()..color = const Color(0xFF8D99AE));
+      canvas.drawPath(
+        rock,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = math.max(0.9, 0.32 * u)
+          ..color = const Color(0xFF263238).withValues(alpha: 0.7),
+      );
+    }
+  }
+
+  void _paintShip(Canvas canvas, Offset c, {required bool flip}) {
+    final u = scale;
+    final dir = flip ? -1.0 : 1.0;
+    // Hull.
+    final hull = Path()
+      ..moveTo(c.dx - 5 * u, c.dy + 1.6 * u)
+      ..lineTo(c.dx + 5 * u, c.dy + 1.6 * u)
+      ..lineTo(c.dx + 3.4 * u, c.dy + 4 * u)
+      ..lineTo(c.dx - 3.4 * u, c.dy + 4 * u)
+      ..close();
+    canvas.drawPath(hull, Paint()..color = const Color(0xFF9C6644));
+    canvas.drawPath(
+      hull,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = math.max(0.9, 0.32 * u)
+        ..color = const Color(0xFF263238).withValues(alpha: 0.75),
+    );
+    // Mast and sail.
+    canvas.drawLine(
+      c + Offset(0, 1.6 * u),
+      c + Offset(0, -5.4 * u),
+      Paint()
+        ..strokeWidth = math.max(1.1, 0.45 * u)
+        ..color = const Color(0xFF6B4226),
+    );
+    final sail = Path()
+      ..moveTo(c.dx, c.dy - 5.2 * u)
+      ..quadraticBezierTo(
+        c.dx + dir * 4.4 * u,
+        c.dy - 2 * u,
+        c.dx,
+        c.dy + 1.2 * u,
+      )
+      ..close();
+    canvas.drawPath(sail, Paint()..color = Colors.white);
+    canvas.drawPath(
+      sail,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = math.max(0.9, 0.32 * u)
+        ..color = const Color(0xFF263238).withValues(alpha: 0.6),
+    );
+    // Little flag.
+    final flag = Path()
+      ..moveTo(c.dx, c.dy - 5.4 * u)
+      ..lineTo(c.dx + dir * 2.4 * u, c.dy - 4.8 * u)
+      ..lineTo(c.dx, c.dy - 4.2 * u)
+      ..close();
+    canvas.drawPath(flag, Paint()..color = const Color(0xFFE4572E));
+  }
+
   /// Subtle original surface pattern per island (dots, bands, hatch,
   /// arcs, diamonds, grid, waves, triangles), clipped to the coast.
   void _paintIslandPattern(Canvas canvas, IslandGroup group, Path outline) {
@@ -1605,7 +2080,7 @@ class _MapPainter extends CustomPainter {
     final paint = Paint()
       ..style = PaintingStyle.stroke
       ..strokeWidth = 1.1
-      ..color = Colors.white.withValues(alpha: 0.20);
+      ..color = Colors.white.withValues(alpha: 0.13);
     canvas.save();
     canvas.clipPath(outline);
     const step = 17.0;
@@ -1823,18 +2298,37 @@ class _MapPainter extends CustomPainter {
   }
 
   void _paintWaves(Canvas canvas, Size size) {
+    // White cartoon wavelets scattered over the whole sea in map
+    // coordinates (drawn under the islands, so they only show on
+    // water), like the reference picture.
     final paint = Paint()
       ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.1
-      ..color = const Color(0xFF14586E).withValues(alpha: 0.10);
+      ..strokeWidth = math.max(1.1, 0.42 * scale)
+      ..strokeCap = StrokeCap.round
+      ..color = Colors.white.withValues(alpha: 0.35);
     final random = math.Random(42);
-    for (var i = 0; i < 90; i++) {
-      final x = random.nextDouble() * size.width;
-      final y = random.nextDouble() * size.height;
-      final w = 8 + random.nextDouble() * 14;
+    for (var i = 0; i < 170; i++) {
+      final point = _toScreen(
+        MapPoint(
+          random.nextDouble() * mapWidth,
+          random.nextDouble() * mapHeight,
+        ),
+      );
+      final w = (3.5 + random.nextDouble() * 4.5) * scale;
       final path = Path()
-        ..moveTo(x, y)
-        ..quadraticBezierTo(x + w / 2, y - 3, x + w, y);
+        ..moveTo(point.dx, point.dy)
+        ..quadraticBezierTo(
+          point.dx + w / 4,
+          point.dy - 1.1 * scale,
+          point.dx + w / 2,
+          point.dy,
+        )
+        ..quadraticBezierTo(
+          point.dx + 3 * w / 4,
+          point.dy - 1.1 * scale,
+          point.dx + w,
+          point.dy,
+        );
       canvas.drawPath(path, paint);
     }
   }

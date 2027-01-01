@@ -113,7 +113,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   ),
                   const SizedBox(height: 6),
                   const Text(
-                    'الإصدار 5.2.0 • مداخل بين الجزر القريبة',
+                    'الإصدار 5.3.0 • أشكال جزر جديدة',
                     textAlign: TextAlign.center,
                     style: TextStyle(color: kSand, fontSize: 13),
                   ),

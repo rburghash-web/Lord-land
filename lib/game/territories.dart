@@ -995,9 +995,18 @@ List<MapPoint> _landmassOutline(IslandGroup group) {
         final index = position.floor() % profile.length;
         final fraction = position - position.floor();
         final smooth = fraction * fraction * (3 - 2 * fraction);
-        final scale =
+        final rawScale =
             profile[index] * (1 - smooth) +
             profile[(index + 1) % profile.length] * smooth;
+        // Amplify each island's own profile and add two gentle
+        // harmonics (phase/frequency seeded by the island id) so the
+        // coasts read as organic, wavy cartoon islands with lobes and
+        // bays, never as matching ovals.
+        final seed = group.id.codeUnits.fold<int>(0, (a, b) => a + b);
+        final wobble =
+            math.sin(angle * 3 + seed * 0.7) * 0.030 +
+            math.sin(angle * (5 + seed % 3) + seed * 1.3) * 0.018;
+        final scale = (1 + (rawScale - 1) * 1.45 + wobble).clamp(0.70, 1.26);
         final localX = shaped(math.cos(angle)) * group.radiusX * scale;
         final localY = shaped(math.sin(angle)) * group.radiusY * scale;
         return MapPoint(
